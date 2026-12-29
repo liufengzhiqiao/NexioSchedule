@@ -1,10 +1,26 @@
 # iOS 未签名 IPA 构建与侧载指南（无 Mac 适用）
 
-本指南面向仅有 Windows 电脑、希望通过 GitHub Actions 云端编译并在 iPhone（iOS 26.1+ / iOS 27.3）上侧载安装 **NexioSchedule（内置中北大学本科教务校园包）** 的用户。
+本指南面向仅有 Windows 电脑、希望通过云端 Apple Silicon macOS 构建并在 iPhone（iOS 26.1+ / iOS 27.3）上侧载安装 **NexioSchedule（内置中北大学本科教务校园包 + 快递取件）** 的用户。
 
 ---
 
-## 1. 推送代码到 GitHub
+## 方式一（推荐）：Codemagic 免费 M2 云构建（无需排队）
+
+GitHub Actions 免费 macOS Apple Silicon 算力池高峰期容易排队超时，推荐使用 **Codemagic** 免费版（每月 **500 分钟** `mac_mini_m2` 免费额度，即点即编）：
+
+1. 使用 GitHub 账号登录 [codemagic.io](https://codemagic.io/) → 点击 **Add application** → 选择你的仓库 `liufengzhiqiao/NexioSchedule`（选择 **Other** / `codemagic.yaml`）。
+2. 在应用页面点击 **Start new build**，分支选择 `feat/ios-nuc-ipa`，Workflow 选择 **`NexioSchedule NUC iOS Unsigned IPA`**（`ios-unsigned-ipa`）。
+   - 如需自定义 Bundle ID 或只打 `lite`/`full` 变体，可在 Codemagic 的 **Environment variables**（或直接改 `codemagic.yaml` 的 `vars`）覆盖 `BUNDLE_ID`、`PACKAGE_VARIANT`（`both`/`full`/`lite`）、`BUILD_CONFIG`（`Release`/`Debug`）。
+3. 等待约 10–18 分钟构建完成后，在右侧 **Artifacts** 直接下载：
+   - `NexioSchedule-NUC-iOS-full.ipa`（完整版，含课程表 + 快递取件小组件）
+   - `NexioSchedule-NUC-iOS-lite.ipa`（精简版，推荐免费 Apple ID）
+   - `SHA256SUMS.txt`（SHA-256 校验文件）
+
+---
+
+## 方式二：GitHub Actions 云构建
+
+### 1. 推送代码到 GitHub
 
 1. 在 GitHub 上新建或复用你的仓库（**公开仓库**的 macOS Actions 免费不限时长；**私有仓库**会消耗账户免费额度，macOS runner 按约 10 倍时长折算，建议优先使用公开仓库或控制构建频率）。
 2. 在 Windows 本地推送包含 `.github/workflows/ios-ipa.yml` 的分支到 GitHub：

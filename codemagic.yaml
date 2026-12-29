@@ -1,0 +1,310 @@
+workflows:
+  ios-unsigned-ipa:
+    name: NexioSchedule NUC iOS Unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+
+    environment:
+      xcode: latest
+      vars:
+        # 自定义主 App Bundle ID（App Group 自动派生为 group.<BUNDLE_ID>，小组件为 <BUNDLE_ID>.CourseWidget）
+        BUNDLE_ID: "com.haooz.iosschedule"
+        # both = 同时打包 full（含小组件）与 lite（无小组件，省免费 Apple ID 的 App ID 名额）；也可选 full / lite
+        PACKAGE_VARIANT: "both"
+        # Release 或 Debug
+        BUILD_CONFIG: "Release"
+
+    cache:
+      cache_paths:
+        - $HOME/.gradle/caches
+        - $HOME/.gradle/wrapper
+        - $HOME/.cargo/registry
+        - $HOME/.cargo/git
+
+    scripts:
+      - name: Validate inputs & verify Xcode / iOS SDK >= 26.1
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+
+          if [[ ! "$BUNDLE_ID" =~ ^[A-Za-z][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)+$ ]]; then
+            echo "ERROR: 非法 BUNDLE_ID: '$BUNDLE_ID'（请使用反向域名格式，例如 com.example.nexioschedule）" >&2
+            exit 1
+          fi
+          case "$PACKAGE_VARIANT" in
+            both|full|lite) ;;
+            *) echo "ERROR: 非法 PACKAGE_VARIANT: '$PACKAGE_VARIANT'（仅支持 both / full / lite）" >&2; exit 1 ;;
+          esac
+          case "$BUILD_CONFIG" in
+            Release|Debug) ;;
+            *) echo "ERROR: 非法 BUILD_CONFIG: '$BUILD_CONFIG'（仅支持 Release / Debug）" >&2; exit 1 ;;
+          esac
+
+          echo "Host arch: $(uname -m)"
+          echo "BUNDLE_ID=$BUNDLE_ID"
+          echo "PACKAGE_VARIANT=$PACKAGE_VARIANT"
+          echo "BUILD_CONFIG=$BUILD_CONFIG"
+
+          version_ge() {
+            awk -v a="$1" -v b="$2" 'BEGIN {
+              na = split(a, va, "."); nb = split(b, vb, ".");
+              n = (na > nb ? na : nb);
+              for (i = 1; i <= n; i++) {
+                xa = (i <= na ? va[i] + 0 : 0);
+                xb = (i <= nb ? vb[i] + 0 : 0);
+                if (xa > xb) exit 0;
+                if (xa < xb) exit 1;
+              }
+              exit 0;
+            }'
+          }
+
+          best_xcode=""
+          best_ver="0.0"
+          echo "已安装的 Xcode 列表："
+          for app in /Applications/Xcode*.app; do
+            [ -d "$app" ] || continue
+            ver=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" 2>/dev/null || echo "0.0")
+            echo "  - $app (version $ver)"
+            if [ -z "$best_xcode" ] || version_ge "$ver" "$best_ver"; then
+              best_ver="$ver"
+              best_xcode="$app"
+            fi
+          done
+
+          if [ -n "$best_xcode" ]; then
+            current_dev=$(xcode-select -p 2>/dev/null || true)
+            target_dev="$best_xcode/Contents/Developer"
+            if [ "$current_dev" != "$target_dev" ]; then
+              echo "切换到最新 Xcode: $best_xcode (version $best_ver)"
+              sudo xcode-select -s "$target_dev"
+            fi
+          fi
+
+          xcodebuild -version
+          xcodebuild -showsdks
+
+          IOS_SDK_VER=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "当前 iphoneos SDK 版本: $IOS_SDK_VER"
+
+          if ! version_ge "$IOS_SDK_VER" "26.1"; then
+            echo "ERROR: 当前 iphoneos SDK ($IOS_SDK_VER) 低于项目要求的 IPHONEOS_DEPLOYMENT_TARGET=26.1。" >&2
+            exit 1
+          fi
+
+          if ! version_ge "$IOS_SDK_VER" "27.1"; then
+            echo "iphoneos SDK ($IOS_SDK_VER) < 27.1，自动开启 NEXIO_NO_IOS271_SDK 兼容标志。"
+            echo "EXTRA_SWIFT_FLAGS=-DNEXIO_NO_IOS271_SDK" >> "$CM_ENV"
+          else
+            echo "iphoneos SDK ($IOS_SDK_VER) >= 27.1，完整编译 iOS 27.1 特性。"
+            echo "EXTRA_SWIFT_FLAGS=" >> "$CM_ENV"
+          fi
+
+          # 确保 ANDROID_HOME 与 ANDROID_SDK_ROOT 同步（AGP KMP 插件配置期需要）
+          if [ -z "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_SDK_ROOT:-}" ]; then
+            echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> "$CM_ENV"
+          fi
+
+      - name: Clone sibling SoftGlass & NexioUI repos (composite build)
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+
+          SG_VER=$(sed -nE 's/^softglass *= *"([^"]+)".*/\1/p' gradle/libs.versions.toml | head -1)
+          UI_VER=$(sed -nE 's/^nexioui *= *"([^"]+)".*/\1/p' gradle/libs.versions.toml | head -1)
+          if [ -z "$SG_VER" ] || [ -z "$UI_VER" ]; then
+            echo "ERROR: 无法从 gradle/libs.versions.toml 解析 softglass / nexioui 版本。" >&2
+            exit 1
+          fi
+          echo "Resolved composite dependencies: SoftGlass=$SG_VER, NexioUI=$UI_VER"
+
+          rm -rf ../softglass ../nexioui
+          git clone --depth 1 --branch "$SG_VER" https://github.com/HaoZai000/SoftGlass.git ../softglass
+          git clone --depth 1 --branch "$UI_VER" https://github.com/HaoZai000/NexioUI.git ../nexioui
+          test -f ../softglass/build.gradle.kts
+          test -f ../nexioui/settings.gradle.kts
+
+      - name: Install JDK 25 (macOS arm64) & configure Gradle
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+
+          JDK_HOME=$(/usr/libexec/java_home -v 25 2>/dev/null || true)
+          if [ -z "$JDK_HOME" ] || [ ! -x "$JDK_HOME/bin/java" ]; then
+            echo "系统未预装 JDK 25，正在从 Adoptium 下载 Temurin 25 (macOS aarch64)..."
+            rm -rf "$HOME/jdk25"
+            mkdir -p "$HOME/jdk25"
+            curl -fsSL \
+              "https://api.adoptium.net/v3/binary/latest/25/ga/mac/aarch64/jdk/hotspot/normal/eclipse" \
+              -o /tmp/temurin25.tar.gz
+            tar -xzf /tmp/temurin25.tar.gz -C "$HOME/jdk25"
+            rm -f /tmp/temurin25.tar.gz
+            JDK_HOME=$(find "$HOME/jdk25" -maxdepth 3 -type d -name Home | head -1)
+          fi
+
+          if [ -z "$JDK_HOME" ] || [ ! -x "$JDK_HOME/bin/java" ]; then
+            echo "ERROR: JDK 25 安装或定位失败。" >&2
+            exit 1
+          fi
+
+          export JAVA_HOME="$JDK_HOME"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          echo "JAVA_HOME=$JAVA_HOME" >> "$CM_ENV"
+          echo "PATH=$JAVA_HOME/bin:$PATH" >> "$CM_ENV"
+          java -version
+
+          mkdir -p "$HOME/.gradle"
+          {
+            echo "softglass.wasm=false"
+            echo "nexioui.wasm=false"
+            echo "org.gradle.configuration-cache=false"
+            echo "kotlin.native.ignoreDisabledTargets=true"
+          } >> "$HOME/.gradle/gradle.properties"
+          echo "Configured $HOME/.gradle/gradle.properties:"
+          cat "$HOME/.gradle/gradle.properties"
+
+      - name: Install Rust (aarch64-apple-ios) & pre-build libnexio_native.a
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+              sh -s -- -y --profile minimal --default-toolchain stable
+          fi
+          echo "PATH=$HOME/.cargo/bin:$PATH" >> "$CM_ENV"
+
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-apple-ios
+          rustc --version
+          cargo --version
+
+          test -f iosApp/campus/preview.json
+          if command -v jq >/dev/null 2>&1; then
+            jq -e '.id == "nuc" and .protocol_version == 2' iosApp/campus/preview.json >/dev/null
+          else
+            python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["id"]=="nuc" and d["protocol_version"]==2' iosApp/campus/preview.json
+          fi
+
+          sh ./gradlew -Pnexio.ios=true :ui-shared:buildRustIosAarch64AppleIos --stacktrace
+          ls -lh native/nexio-native/target/aarch64-apple-ios/release/libnexio_native.a
+
+      - name: Build unsigned iOS app (xcodebuild)
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+
+          if [ -z "${JAVA_HOME:-}" ] || [ ! -x "$JAVA_HOME/bin/java" ]; then
+            echo "ERROR: JAVA_HOME 未生效: '${JAVA_HOME:-}'" >&2
+            exit 1
+          fi
+
+          mkdir -p build
+          XCODE_EXTRA_ARGS=()
+          if [ -n "${EXTRA_SWIFT_FLAGS:-}" ]; then
+            XCODE_EXTRA_ARGS+=("OTHER_SWIFT_FLAGS=\$(inherited) ${EXTRA_SWIFT_FLAGS}")
+          fi
+
+          xcodebuild \
+            -project iosApp/iosApp.xcodeproj \
+            -scheme iosApp \
+            -configuration "$BUILD_CONFIG" \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            NEXIO_APP_ID="$BUNDLE_ID" \
+            ${XCODE_EXTRA_ARGS[@]+"${XCODE_EXTRA_ARGS[@]}"} \
+            build 2>&1 | tee build/xcodebuild.log
+
+      - name: Verify built app & package unsigned IPA(s)
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+
+          APP_DIR="build/DerivedData/Build/Products/${BUILD_CONFIG}-iphoneos/NexioSchedule.app"
+          if [ ! -d "$APP_DIR" ]; then
+            echo "ERROR: 未找到编译产物: $APP_DIR" >&2
+            exit 1
+          fi
+
+          EXPECTED_GROUP="group.${BUNDLE_ID}"
+          ACTUAL_BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_DIR/Info.plist")
+          ACTUAL_APP_GROUP=$(/usr/libexec/PlistBuddy -c 'Print :NexioAppGroup' "$APP_DIR/Info.plist")
+          echo "主 App Info.plist: CFBundleIdentifier=$ACTUAL_BUNDLE_ID, NexioAppGroup=$ACTUAL_APP_GROUP"
+
+          if [ "$ACTUAL_BUNDLE_ID" != "$BUNDLE_ID" ]; then
+            echo "ERROR: CFBundleIdentifier 不匹配：期望 '$BUNDLE_ID'，实际 '$ACTUAL_BUNDLE_ID'" >&2
+            exit 1
+          fi
+          if [ "$ACTUAL_APP_GROUP" != "$EXPECTED_GROUP" ]; then
+            echo "ERROR: NexioAppGroup 不匹配：期望 '$EXPECTED_GROUP'，实际 '$ACTUAL_APP_GROUP'" >&2
+            exit 1
+          fi
+
+          if [ ! -f "$APP_DIR/campus/preview.json" ]; then
+            echo "ERROR: 主 App 缺失内置校园包: $APP_DIR/campus/preview.json" >&2
+            exit 1
+          fi
+          if command -v jq >/dev/null 2>&1; then
+            jq -e '.id == "nuc"' "$APP_DIR/campus/preview.json" >/dev/null
+          else
+            python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["id"]=="nuc"' "$APP_DIR/campus/preview.json"
+          fi
+
+          if [ ! -d "$APP_DIR/PlugIns/CourseWidget.appex" ]; then
+            echo "ERROR: 主 App 缺失小组件扩展: $APP_DIR/PlugIns/CourseWidget.appex" >&2
+            exit 1
+          fi
+          WIDGET_BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_DIR/PlugIns/CourseWidget.appex/Info.plist")
+          WIDGET_APP_GROUP=$(/usr/libexec/PlistBuddy -c 'Print :NexioAppGroup' "$APP_DIR/PlugIns/CourseWidget.appex/Info.plist")
+          echo "小组件 Info.plist: CFBundleIdentifier=$WIDGET_BUNDLE_ID, NexioAppGroup=$WIDGET_APP_GROUP"
+
+          if [ "$WIDGET_BUNDLE_ID" != "${BUNDLE_ID}.CourseWidget" ]; then
+            echo "ERROR: CourseWidget CFBundleIdentifier 不匹配：期望 '${BUNDLE_ID}.CourseWidget'，实际 '$WIDGET_BUNDLE_ID'" >&2
+            exit 1
+          fi
+          if [ "$WIDGET_APP_GROUP" != "$EXPECTED_GROUP" ]; then
+            echo "ERROR: CourseWidget NexioAppGroup 不匹配：期望 '$EXPECTED_GROUP'，实际 '$WIDGET_APP_GROUP'" >&2
+            exit 1
+          fi
+
+          OUT_DIR="$PWD/build/ipa"
+          STAGE_DIR="$PWD/build/stage"
+          rm -rf "$OUT_DIR" "$STAGE_DIR"
+          mkdir -p "$OUT_DIR" "$STAGE_DIR"
+
+          if [ "$PACKAGE_VARIANT" = "both" ] || [ "$PACKAGE_VARIANT" = "full" ]; then
+            FULL_STAGE="$STAGE_DIR/full"
+            mkdir -p "$FULL_STAGE/Payload"
+            ditto "$APP_DIR" "$FULL_STAGE/Payload/NexioSchedule.app"
+            (cd "$FULL_STAGE" && zip -qry "$OUT_DIR/NexioSchedule-NUC-iOS-full.ipa" Payload)
+          fi
+
+          if [ "$PACKAGE_VARIANT" = "both" ] || [ "$PACKAGE_VARIANT" = "lite" ]; then
+            LITE_STAGE="$STAGE_DIR/lite"
+            mkdir -p "$LITE_STAGE/Payload"
+            ditto "$APP_DIR" "$LITE_STAGE/Payload/NexioSchedule.app"
+            rm -rf "$LITE_STAGE/Payload/NexioSchedule.app/PlugIns/CourseWidget.appex"
+            rmdir "$LITE_STAGE/Payload/NexioSchedule.app/PlugIns" 2>/dev/null || true
+            if [ -e "$LITE_STAGE/Payload/NexioSchedule.app/PlugIns/CourseWidget.appex" ]; then
+              echo "ERROR: lite 变体未能移除 CourseWidget.appex" >&2
+              exit 1
+            fi
+            test -f "$LITE_STAGE/Payload/NexioSchedule.app/campus/preview.json"
+            (cd "$LITE_STAGE" && zip -qry "$OUT_DIR/NexioSchedule-NUC-iOS-lite.ipa" Payload)
+          fi
+
+          (cd "$OUT_DIR" && shasum -a 256 *.ipa > SHA256SUMS.txt)
+          ls -lh "$OUT_DIR"
+          cat "$OUT_DIR/SHA256SUMS.txt"
+
+    artifacts:
+      - build/ipa/*.ipa
+      - build/ipa/SHA256SUMS.txt
+      - build/xcodebuild.log
