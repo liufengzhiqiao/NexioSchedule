@@ -56,8 +56,18 @@ jobs:
     runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 60
 
+    # 工作区布局（settings.gradle.kts 用 ../softglass、../nexioui 做复合构建）：
+    #   $GITHUB_WORKSPACE/NexioSchedule   <- 本仓库
+    #   $GITHUB_WORKSPACE/softglass       <- HaoZai000/SoftGlass @ libs.versions.toml 里的版本 tag
+    #   $GITHUB_WORKSPACE/nexioui         <- HaoZai000/NexioUI   @ libs.versions.toml 里的版本 tag
+    # JitPack 在 Linux 上构建，只发布 android/jvm 变体，没有 iosArm64 klib，iOS 必须从源码编。
+    defaults:
+      run:
+        working-directory: NexioSchedule
+
     steps:
       - name: Validate workflow inputs
+        working-directory: ${{ github.workspace }}
         env:
           BUNDLE_ID: ${{ inputs.bundle_id || 'com.haooz.iosschedule' }}
           PACKAGE_VARIANT: ${{ inputs.package_variant || 'both' }}
@@ -72,8 +82,56 @@ jobs:
           echo "package_variant=$PACKAGE_VARIANT"
           echo "configuration=$CONFIG"
 
-      - name: Checkout
+      - name: Checkout NexioSchedule
         uses: actions/checkout@v4
+        with:
+          path: NexioSchedule
+
+      - name: Resolve SoftGlass / NexioUI versions from libs.versions.toml
+        id: deps
+        run: |
+          set -euo pipefail
+          SG=$(sed -nE 's/^softglass *= *"([^"]+)".*/\1/p' gradle/libs.versions.toml | head -1)
+          UI=$(sed -nE 's/^nexioui *= *"([^"]+)".*/\1/p' gradle/libs.versions.toml | head -1)
+          if [ -z "$SG" ] || [ -z "$UI" ]; then
+            echo "::error::无法从 gradle/libs.versions.toml 解析 softglass / nexioui 版本。"
+            exit 1
+          fi
+          echo "softglass=$SG" >> "$GITHUB_OUTPUT"
+          echo "nexioui=$UI" >> "$GITHUB_OUTPUT"
+          echo "SoftGlass=$SG, NexioUI=$UI"
+
+      - name: Checkout SoftGlass (composite build for iOS klib)
+        uses: actions/checkout@v4
+        with:
+          repository: HaoZai000/SoftGlass
+          ref: ${{ steps.deps.outputs.softglass }}
+          path: softglass
+
+      - name: Checkout NexioUI (composite build for iOS klib)
+        uses: actions/checkout@v4
+        with:
+          repository: HaoZai000/NexioUI
+          ref: ${{ steps.deps.outputs.nexioui }}
+          path: nexioui
+
+      # 写入用户级 gradle.properties（优先级高于项目级，且对 Xcode Run Script 里的 gradlew 同样生效）：
+      #  - 关闭 SoftGlass/NexioUI 的 wasm 目标，免得为了 Node/Binaryen 再拉前端工具链；
+      #  - 关闭 configuration cache：Kotlin/Native CInteropProcess 的 dependencyFiles 在 Gradle 9 下
+      #    配置缓存序列化会失败，CI 上本来也没有复用价值。
+      - name: Configure Gradle user properties
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.gradle"
+          {
+            echo "softglass.wasm=false"
+            echo "nexioui.wasm=false"
+            echo "org.gradle.configuration-cache=false"
+            echo "kotlin.native.ignoreDisabledTargets=true"
+          } >> "$HOME/.gradle/gradle.properties"
+          cat "$HOME/.gradle/gradle.properties"
+          test -f ../softglass/build.gradle.kts
+          test -f ../nexioui/settings.gradle.kts
 
       - name: Select newest Xcode & verify iOS SDK >= 26.1
         run: |
@@ -298,8 +356,8 @@ jobs:
         with:
           name: NexioSchedule-NUC-iOS-${{ inputs.configuration || 'Release' }}-${{ inputs.package_variant || 'both' }}
           path: |
-            build/ipa/*.ipa
-            build/ipa/SHA256SUMS.txt
+            NexioSchedule/build/ipa/*.ipa
+            NexioSchedule/build/ipa/SHA256SUMS.txt
           retention-days: 14
           if-no-files-found: error
 
@@ -308,6 +366,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ios-xcodebuild-log-${{ inputs.configuration || 'Release' }}
-          path: build/xcodebuild.log
+          path: NexioSchedule/build/xcodebuild.log
           retention-days: 7
           if-no-files-found: ignore
