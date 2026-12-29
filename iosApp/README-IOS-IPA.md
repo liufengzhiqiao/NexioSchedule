@@ -24,6 +24,7 @@
 | `bundle_id` | `com.haooz.iosschedule` | 主 App 的 Bundle ID；App Group 自动派生为 `group.<bundle_id>`，小组件扩展自动为 `<bundle_id>.CourseWidget`。使用个人 Apple ID 签名时建议改成自己专属的反向域名（如 `com.yourname.nexioschedule`），避免与他人的 App ID 冲突。 |
 | `package_variant` | `both` | `both`：同时生成完整版与精简版；`full`：仅完整版；`lite`：仅精简版。 |
 | `configuration` | `Release` | 正式安装选 `Release`；排查问题时可选 `Debug`。 |
+| `runner` | `macos-26` | Apple Silicon (`arm64`) 构建机，可选 `macos-26`（Xcode 26.6）、`macos-15`（Xcode 26.3）或 `xcode-27`（Xcode 27）。Kotlin 2.5 仅支持 macOS arm64 宿主，不能使用 Intel Mac runner。 |
 
 3. 等待构建完成（首次冷缓存约 15–25 分钟，后续有 Gradle 缓存会更快）。
 4. 进入该次运行详情页底部 **Artifacts**，下载 `NexioSchedule-NUC-iOS-...` 压缩包，解压后得到：
@@ -78,5 +79,7 @@
   不需要。构建时已自动将中北大学本科教务包（`iosApp/campus/preview.json`）打入 App，打开应用即可在校园功能入口中看到并登录智慧门户同步课表、成绩与考试安排。
 - **为什么 iOS 版没有学习通/作业模块？**
   iOS 端按当前规划已关闭学习通入口，仅保留课表、教务导入、成绩/考试查询、提醒与小组件能力。
+- **GitHub Actions 报 `The job was not acquired by Runner of type hosted` / 排队 15 分钟自动取消怎么办？**
+  这是 GitHub 官方免费 macOS Apple Silicon (`arm64`) 算力池高峰期拥堵（与仓库代码无关）。可稍后错峰点击 **Re-run all jobs**，或在 **Run workflow** 时切换 `runner` 参数（`macos-26` / `macos-15` / `xcode-27`）重试。
 - **GitHub Actions 报 `iphoneos SDK < 26.1` 怎么办？**
-  本项目最低部署目标为 `iOS 26.1`。默认 workflow 使用 `macos-26` runner 并自动挑选 runner 上最高版本的 Xcode；如后续 GitHub runner 镜像调整，可编辑 `.github/workflows/ios-ipa.yml` 的 `runs-on`（例如改为 `xcode-27`）。
+  本项目最低部署目标为 `iOS 26.1`。默认 workflow 使用 `macos-26` runner 并自动挑选 runner 上最高版本的 Xcode；如后续 GitHub runner 镜像调整，可在触发时切换 `runner` 输入或编辑 `.github/workflows/ios-ipa.yml`。
