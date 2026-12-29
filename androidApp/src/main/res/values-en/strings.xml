@@ -8,6 +8,10 @@
     <string name="widget_today_course_pad">Today\'s Courses (Pad)</string>
     <string name="widget_course_reminder_small">Course Reminders</string>
     <string name="widget_no_classes_today">No classes today</string>
+    <string name="widget_pickup">Parcel Pickup</string>
+    <string name="widget_pickup_cainiao">Cainiao</string>
+    <string name="widget_pickup_taobao">Taobao</string>
+    <string name="widget_pickup_pinduoduo">PDD</string>
     <string name="mcp_notification_channel">MCP Service</string>
     <string name="mcp_notification_title">MCP service running</string>
     <string name="mcp_notification_text">Lets your AI assistant read the timetable</string>

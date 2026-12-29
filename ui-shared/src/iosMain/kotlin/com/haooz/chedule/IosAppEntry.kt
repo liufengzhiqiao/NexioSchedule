@@ -12,6 +12,7 @@ import androidx.compose.ui.unit.dp
 import com.haooz.chedule.data.IosBackupFileController
 import com.haooz.chedule.data.IosCourseLiveActivity
 import com.haooz.chedule.data.IosCourseNotifier
+import com.haooz.chedule.data.IosPickupLauncher
 import com.haooz.chedule.data.IosScheduleFileController
 import com.haooz.chedule.data.storage.IosSqlStorage
 import com.haooz.chedule.data.IosWallpaperBackend
@@ -154,6 +155,9 @@ fun bootstrapNexioIos() {
     // 课程提醒：不注入此 sink 则副作用被静默丢弃（表现为「加了课但提醒不更新」）。
     // 须在修改课表前初始化——首次导入与切换课表都会触发重排。
     ScheduleEffects.init(IosScheduleChangeSink)
+
+    // 快递取件：注入深链打开与快捷指令链接复制能力（供校园页与桌面小组件使用）。
+    IosPickupLauncher.install()
 }
 
 /** iOS schedule effects: native reminders and shared WidgetKit snapshots. */

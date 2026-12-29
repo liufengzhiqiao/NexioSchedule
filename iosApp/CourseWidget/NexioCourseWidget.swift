@@ -10,6 +10,7 @@ struct NexioCourseWidgetBundle: WidgetBundle {
         NexioTodayCourseWidget()
         NexioLockScreenCourseWidget()
         NexioCourseLiveActivityWidget()
+        NexioPickupWidget()
     }
 }
 

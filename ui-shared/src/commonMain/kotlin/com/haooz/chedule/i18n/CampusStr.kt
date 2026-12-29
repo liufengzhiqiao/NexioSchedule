@@ -80,12 +80,38 @@ internal object CampusStr {
     val grades = L("成绩查询", "Grades", "成績查詢", "成績查詢", "成績照会")
     val update = L("课表更新", "Timetable updates", "課表更新", "課表更新", "時間割の更新")
     val credits = L("学分查询", "Credits", "學分查詢", "學分查詢", "単位照会")
+    val pickup = L("快递取件", "Parcel pickup", "快遞取件", "快遞取件", "荷物受け取り")
     val unavailable = L("暂未开放", "Coming soon", "尚未開放", "尚未開放", "準備中")
     val preview = L("功能预览", "Preview", "功能預覽", "功能預覽", "プレビュー")
     val examsHint = L("同步显示在「今日」和「课程表」", "Exams also appear in Today and Timetable.", "同步顯示在「今日」和「課程表」", "同步顯示在「今日」和「課程表」", "試験は「今日」と「時間割」にも表示されます")
     val gradesHint = L("按学期查看各科成绩", "View grades by term.", "按學期查看各科成績", "按學期查看各科成績", "学期ごとに成績を確認")
     val updateHint = L("同步教务系统的最新课表", "Sync your timetable with your school.", "同步教務系統的最新課表", "同步教務系統的最新課表", "学校の最新の時間割を同期")
     val creditsHint = L("查看已修和剩余学分", "Check earned and remaining credits.", "查看已修及剩餘學分", "查看已修及剩餘學分", "修得単位と残りを確認")
+    val pickupHint = L("菜鸟 · 淘宝 · 拼多多身份码与待取", "Cainiao, Taobao & Pinduoduo codes", "菜鳥 · 淘寶 · 拼多多身分碼與待取", "菜鳥 · 淘寶 · 拼多多身份碼與待取", "菜鳥・タオバオ・ピンドゥオドゥオの受取コード")
+    val pickupSectionCodes = L("取件身份码", "Pickup ID codes", "取件身分碼", "取件身份碼", "受取用コード")
+    val pickupSectionPending = L("查看待取", "Pending parcels", "查看待取", "查看待取", "受取待ちの荷物")
+    val pickupSectionShortcuts = L("桌面快捷入口", "Home screen shortcuts", "桌面捷徑入口", "桌面捷徑入口", "ホーム画面ショートカット")
+    val pickupAndroidShortcutHint = L(
+        "点击下方按钮可将对应入口固定到桌面；也支持添加「快递取件」桌面小组件，一键直达菜鸟、淘宝、拼多多。",
+        "Tap a button below to pin a home screen shortcut, or add the Parcel pickup widget for one-tap access.",
+        "點擊下方按鈕可將對應入口釘選到桌面；也支援新增「快遞取件」桌面小工具，一鍵直達菜鳥、淘寶、拼多多。",
+        "點擊下方按鈕可將對應入口釘選到桌面；亦支援新增「快遞取件」桌面小工具，一鍵直達菜鳥、淘寶、拼多多。",
+        "下のボタンからホーム画面にショートカットを追加できます。「荷物受け取り」ウィジェットも利用できます。",
+    )
+    val pickupIosShortcutHint = L(
+        "可在 iPhone 主屏幕添加「快递取件」小组件一键打开；也可复制下方链接，在「快捷指令」App 中创建桌面图标或操作按钮。",
+        "Add the Parcel pickup widget on your iPhone Home Screen, or copy a link below for Apple Shortcuts.",
+        "可在 iPhone 主畫面新增「快遞取件」小工具一鍵開啟；也可複製下方連結，在「捷徑」App 中建立桌面圖示。",
+        "可於 iPhone 主畫面新增「快遞取件」小工具一鍵開啟；亦可複製下方連結，於「捷徑」App 建立桌面圖示。",
+        "iPhone のホーム画面に「荷物受け取り」ウィジェットを追加するか、下のリンクをコピーしてショートカット App で使えます。",
+    )
+    val pickupNoBridge = L(
+        "当前平台暂不支持直达外部取件应用。",
+        "Direct pickup launch is not available on this platform.",
+        "目前平台暫不支援直達外部取件應用。",
+        "目前平台暫不支援直達外部取件應用。",
+        "このプラットフォームでは外部アプリを直接開けません。",
+    )
 
     val academicTerm = L("%d-%d 第%d学期", "%d-%d Semester %d", "%d-%d 第%d學期", "%d-%d 第%d學期", "%d-%d 第%d学期")
 

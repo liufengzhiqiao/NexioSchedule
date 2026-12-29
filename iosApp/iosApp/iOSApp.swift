@@ -26,8 +26,13 @@ struct iOSApp: App {
             ContentView()
                 // Files shared in from outside are held in a `mutableStateOf` by `IosSharedFileReceiver`, so the main UI recomposes and raises import confirmation automatically.
                 .onOpenURL { url in
-                    if url.scheme == "nexioschedule", url.host == "schedule" {
+                    if url.scheme?.lowercased() == "nexioschedule", url.host?.lowercased() == "schedule" {
                         NativeWidgetSnapshot.refresh()
+                    } else if url.scheme?.lowercased() == "nexioschedule", url.host?.lowercased() == "pickup" {
+                        let key = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                        if !key.isEmpty {
+                            IosPickupLauncher.shared.openByKey(key: key)
+                        }
                     } else {
                         IosSharedFileReceiver.shared.onOpenURL(url: url.absoluteString)
                     }

@@ -157,6 +157,10 @@ internal enum class CampusService(
         CampusStr.homework, CampusIcons.homework, CampusStr.homeworkHint,
         accent = Color(0xFF3184DE)
     ),
+    Pickup(
+        CampusStr.pickup, CampusIcons.pickup, CampusStr.pickupHint,
+        accent = Color(0xFF1DB8A6)
+    ),
     ;
 
     companion object {
@@ -358,6 +362,7 @@ internal fun CampusScreen(
                     } else {
                         LaunchedEffect(Unit) { back() }
                     }
+                    CampusService.Pickup -> CampusPickupScreen(onBack = back)
                 }
             }
         }
@@ -511,6 +516,19 @@ internal fun CampusEntries(
                     }
                 }
             }
+        }
+        ServiceEntry(
+            CampusService.Pickup,
+            entryModifier(CampusService.Pickup),
+            onClick = { onOpen(CampusService.Pickup) },
+        ) {
+            Text(
+                CampusStr.pickupHint(),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                style = NexioTheme.textStyles.footnote1,
+                color = NexioTheme.colorScheme.onSurfaceVariantSummary,
+            )
         }
     }
 }
@@ -878,6 +896,12 @@ internal object CampusIcons {
         "M2.5 9 Q1.5 8.5 2.5 8 L11 3.9 Q12 3.4 13 3.9 L21.5 8 Q22.5 8.5 21.5 9 " +
                 "L13 13.1 Q12 13.6 11 13.1 Z M5.5 10.6 V15.8 C5.5 19.8 18.5 19.8 18.5 15.8 V10.6 " +
                 "M21.5 8.6 V16.2 M21.5 18.8 V19.8",
+    )
+
+    val pickup = outline(
+        "ParcelPickup",
+        "M12 3 L20.5 7.5 V16.5 L12 21 L3.5 16.5 V7.5 Z " +
+            "M3.5 7.5 L12 12 L20.5 7.5 M12 12 V21 M7.75 5.25 L16.25 9.75",
     )
 
     private fun outline(name: String, path: String): ImageVector = ImageVector.Builder(

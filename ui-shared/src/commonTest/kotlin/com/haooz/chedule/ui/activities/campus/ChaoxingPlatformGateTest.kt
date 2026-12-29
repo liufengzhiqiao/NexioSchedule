@@ -128,6 +128,7 @@ class ChaoxingPlatformGateTest {
             CampusService.Grades,
             CampusService.Update,
             CampusService.Credits,
+            CampusService.Pickup,
         )) {
             assertTrue(isCampusServiceEnabled(service, chaoxingSupported = false), "$service should stay enabled on iOS")
             assertTrue(isCampusServiceEnabled(service, chaoxingSupported = true))

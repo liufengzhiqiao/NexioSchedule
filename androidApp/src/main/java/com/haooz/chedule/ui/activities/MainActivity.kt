@@ -176,6 +176,7 @@ class MainActivity : ComponentActivity() {
     @RequiresApi(Build.VERSION_CODES.R)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (handlePickupIntent(intent, finishIfHandled = true)) return
         intent?.getIntExtra(EXTRA_MAIN_TAB, -1)?.takeIf { it in 0..2 }?.let {
             com.haooz.chedule.ui.components.TabletNavSideState.pendingMainTab = it
         }
@@ -328,6 +329,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (handlePickupIntent(intent, finishIfHandled = false)) return
         refreshWidgetsIfLaunchedFromWidget(intent)
         extractIntentData(intent)
         handleReminderSettingsIntent(intent)
@@ -335,6 +337,22 @@ class MainActivity : ComponentActivity() {
             com.haooz.chedule.ui.components.TabletNavSideState.pendingMainTab = it
         }
         shareIntentVersion++
+    }
+
+    /** 拦截小组件/桌面快捷方式发来的快递取件意图，直接拉起目标 App/网页；冷启动中转时立即 finish 避免闪主界面。 */
+    private fun handlePickupIntent(intent: Intent?, finishIfHandled: Boolean): Boolean {
+        if (intent?.action != com.haooz.chedule.pickup.AndroidPickupLauncher.ACTION_OPEN_PICKUP) {
+            return false
+        }
+        val key = intent.getStringExtra(com.haooz.chedule.pickup.AndroidPickupLauncher.EXTRA_DESTINATION)
+            ?: intent.data?.lastPathSegment
+        intent.action = null
+        val destination = com.haooz.chedule.data.campus.PickupDestination.fromKey(key)
+        if (destination != null) {
+            com.haooz.chedule.pickup.AndroidPickupLauncher.open(this, destination)
+        }
+        if (finishIfHandled) finish()
+        return true
     }
 
     /** 小部件任意位置点击 = 打开应用 + 刷新全部小部件 */

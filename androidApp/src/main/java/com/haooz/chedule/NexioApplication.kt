@@ -32,6 +32,7 @@ import com.haooz.chedule.i18n.AppLanguage
 import com.haooz.chedule.i18n.LanguageStore
 import com.haooz.chedule.mcp.AndroidCloudMcpController
 import com.haooz.chedule.mcp.McpForegroundService
+import com.haooz.chedule.pickup.AndroidPickupLauncher
 import com.haooz.chedule.platform.AndroidScheduleEffects
 import com.haooz.chedule.reminder.CourseReminderHelper
 import com.haooz.chedule.reminder.HomeworkReminders
@@ -74,6 +75,7 @@ class NexioApplication : Application() {
         ScheduleEffects.init(AndroidScheduleEffects(this))
         HomeworkReminders.install(this)
         com.haooz.chedule.study.StudySync.install(this)
+        AndroidPickupLauncher.install(this)
         initUiSettings()
         initLogging()
         WidgetMonetColors.installRefresh(this)

@@ -73,6 +73,7 @@ class ChaoxingCampusUiGateTest {
                 CampusService.Grades,
                 CampusService.Update,
                 CampusService.Credits,
+                CampusService.Pickup,
             ),
             renderedIos,
         )

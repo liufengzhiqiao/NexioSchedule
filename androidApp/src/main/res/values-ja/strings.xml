@@ -8,6 +8,10 @@
     <string name="widget_today_course_pad">今日の授業（Pad）</string>
     <string name="widget_course_reminder_small">授業のリマインダー</string>
     <string name="widget_no_classes_today">本日は授業なし</string>
+    <string name="widget_pickup">宅配受取</string>
+    <string name="widget_pickup_cainiao">菜鳥</string>
+    <string name="widget_pickup_taobao">淘宝</string>
+    <string name="widget_pickup_pinduoduo">拼多多</string>
     <string name="mcp_notification_channel">MCP サービス</string>
     <string name="mcp_notification_title">MCP サービスが稼働中</string>
     <string name="mcp_notification_text">AI アシスタントが時間割を読み取れます</string>
