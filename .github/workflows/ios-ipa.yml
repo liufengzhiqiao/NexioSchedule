@@ -33,6 +33,15 @@ on:
         options:
           - Release
           - Debug
+      runner:
+        description: 'GitHub macOS runner（macos-26 为 Apple Silicon，高峰期可能排队；macos-26-intel 队列更宽裕）'
+        required: true
+        default: 'macos-26-intel'
+        type: choice
+        options:
+          - macos-26-intel
+          - macos-26
+          - xcode-27
 
 concurrency:
   group: ios-ipa-${{ github.ref }}-${{ inputs.configuration || 'Release' }}
@@ -44,7 +53,7 @@ permissions:
 jobs:
   build-ipa:
     name: Build Unsigned iOS IPA (${{ inputs.configuration || 'Release' }})
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 60
 
     steps:
