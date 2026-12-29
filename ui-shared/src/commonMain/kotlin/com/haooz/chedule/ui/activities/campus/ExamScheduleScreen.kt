@@ -45,6 +45,7 @@ import com.haooz.nexioui.icon.extended.Refresh
 import com.haooz.nexioui.iconbutton.IconButton
 import com.haooz.nexioui.smalltitle.SmallTitle
 import com.haooz.nexioui.theme.NexioTheme
+import com.haooz.nexioui.window.isTabletWidth
 import com.haooz.softglass.shape.continuousBorder
 import kotlinx.coroutines.launch
 import kotlinx.datetime.LocalDate
@@ -118,8 +119,11 @@ internal fun ExamScheduleScreen(
             }
         },
         overlay = { backdrop ->
-            AddCourseDialog(
+            // 平板在当前页面直接编辑，关闭时释放表单。手机保留抽屉退场动画。
+            val tablet = isTabletWidth()
+            if (!tablet || showEditor) AddCourseDialog(
                 show = showEditor,
+                inlineExamEditor = tablet,
                 course = null,
                 selectedDay = 0,
                 liquidGlassBackdrop = backdrop,

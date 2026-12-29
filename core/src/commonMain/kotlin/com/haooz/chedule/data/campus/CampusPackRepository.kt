@@ -7,6 +7,7 @@ import com.haooz.chedule.data.platform.HttpTimeouts
 import com.haooz.chedule.data.platform.NexioLog
 import com.haooz.chedule.data.platform.createHttpService
 import com.haooz.chedule.data.platform.ioDispatcher
+import com.haooz.chedule.data.platform.synchronizedOn
 import com.haooz.chedule.data.school.ScriptRepository
 import com.haooz.chedule.data.storage.AppStorage
 import kotlin.coroutines.cancellation.CancellationException
@@ -57,6 +58,31 @@ class CampusPackRepository(
 
     private var lastGoodBase: String? = null
 
+    // 可选的联调资源。仅在当前构建中叠加，不污染云端索引缓存。
+    private data class BundledPack(val summary: CampusPackSummary, val bytes: ByteArray, val pack: CampusPack)
+
+    private val preview by lazy {
+        runCatching {
+            val bytes = AppFiles.readAsset("campus/preview.json")
+            require(bytes.size <= MAX_DOWNLOAD_BYTES)
+            val pack = CampusPackParser.parsePack(bytes.decodeToString())
+            val summary = CampusPackSummary(
+                pack.id, pack.name, pack.description, pack.version, pack.maintainer,
+                pack.capabilities.map { CampusCapabilitySummary(it.id, it.title) },
+                CampusPackParser.expectedPath(pack.id), pack.category,
+            )
+            BundledPack(summary, bytes, pack)
+        }.getOrNull()
+    }
+
+    private fun withPreview(remote: CampusPackCatalogue?): CampusPackCatalogue? {
+        val local = preview?.summary ?: return remote
+        return CampusPackCatalogue(
+            CampusPackParser.PROTOCOL_VERSION,
+            listOf(local) + remote?.packs.orEmpty().filterNot { it.id == local.id },
+        )
+    }
+
     /** 通过「调试功能包」从本地 JSON 临时加载的包；不落盘、不进已安装集合，进程退出即失效。 */
     private var debugPack: CampusPack? = null
 
@@ -81,7 +107,9 @@ class CampusPackRepository(
     }
 
     /** 读本地缓存的目录索引（不联网）；不存在或损坏返回 null。 */
-    fun cachedCatalogue(): CampusPackCatalogue? {
+    fun cachedCatalogue(): CampusPackCatalogue? = withPreview(cachedRemoteCatalogue())
+
+    private fun cachedRemoteCatalogue(): CampusPackCatalogue? {
         val file = catalogueFile()
         if (!file.exists()) return null
         return try {
@@ -111,7 +139,7 @@ class CampusPackRepository(
             lastGoodBase = base
             catalogueFile().writeBytes(bytes)
             AppStorage.store(PREFS_NAME).edit { putLong(KEY_CATALOGUE_UPDATED_AT, Clock.System.now().toEpochMilliseconds()) }
-            return@withContext catalogue
+            return@withContext withPreview(catalogue) ?: catalogue
         }
         error("功能包列表下载失败")
     }
@@ -123,6 +151,9 @@ class CampusPackRepository(
     suspend fun downloadPack(summary: CampusPackSummary): CampusPack = withContext(ioDispatcher) {
         require(CampusPackParser.isValidId(summary.id)) { "功能包 id 不合法" }
         require(summary.path == CampusPackParser.expectedPath(summary.id)) { "功能包路径不合法" }
+        preview?.takeIf { it.summary.id == summary.id }?.let {
+            return@withContext install(it.pack, it.bytes)
+        }
         for (base in orderedRemotes()) {
             val bytes = download("$base/${summary.path}") ?: continue
             val pack = try {
@@ -133,13 +164,17 @@ class CampusPackRepository(
             }
             if (pack.id != summary.id) continue
             lastGoodBase = base
-            if (debugPack?.id == summary.id) debugPack = null
-            packFile(summary.id).writeBytes(bytes)
-            val installed = installedIds() + summary.id
-            AppStorage.store(PREFS_NAME).edit { putStringSet(KEY_INSTALLED, installed) }
-            return@withContext pack
+            return@withContext install(pack, bytes)
         }
         error("功能包下载失败")
+    }
+
+    private fun install(pack: CampusPack, bytes: ByteArray): CampusPack {
+        if (debugPack?.id == pack.id) debugPack = null
+        packFile(pack.id).writeBytes(bytes)
+        val installed = installedIds() + pack.id
+        AppStorage.store(PREFS_NAME).edit { putStringSet(KEY_INSTALLED, installed) }
+        return pack
     }
 
     /** 检查并更新已安装功能包：目录有新版本时覆盖安装。 */
@@ -170,7 +205,7 @@ class CampusPackRepository(
 
     /** 距上次成功更新索引已超过 7 天、从未更新过或没有本地目录时需要自动更新。 */
     fun catalogueNeedsRefresh(now: Long = Clock.System.now().toEpochMilliseconds()): Boolean {
-        if (cachedCatalogue() == null) return true
+        if (cachedRemoteCatalogue() == null) return true
         val last = AppStorage.store(PREFS_NAME).getLong(KEY_CATALOGUE_UPDATED_AT, 0L)
         return last <= 0L || now - last > AUTO_UPDATE_INTERVAL_MS
     }
@@ -199,6 +234,8 @@ class CampusPackRepository(
     fun installedPack(id: String): CampusPack? {
         debugPack?.takeIf { it.id == id }?.let { return it }
         if (id !in installedIds()) return null
+        // 覆盖安装测试版后立即用新清单，避免七天的远端刷新周期让登录入口停留在旧版。
+        preview?.takeIf { it.summary.id == id }?.let { return it.pack }
         val file = packFile(id)
         if (!file.exists()) return null
         return try {
@@ -223,6 +260,8 @@ class CampusPackRepository(
             if (selected == id) remove(KEY_SELECTED)
         }
         CampusPackStore.clear(id)
+        CampusHomeworkStore.clear(id)
+        StudyDesk.clear(id)
     }
 
     private suspend fun download(url: String): ByteArray? = try {
@@ -253,13 +292,20 @@ object CampusPackStore {
         }.toMap()
     }
 
-    fun save(packId: String, values: Map<String, String>) {
+    fun save(packId: String, values: Map<String, String>) = synchronizedOn(this) {
         prefs.edit {
             for ((key, value) in values) putString("$VALUE_PREFIX$packId:$key", value)
         }
     }
 
-    fun clear(packId: String) {
+    /** 并发请求的旧结果不能覆盖用户刚刚换过的账号或恢复已卸载的登录态。 */
+    internal fun renew(packId: String, previous: String, next: String) = synchronizedOn(this) {
+        if (AppStorage.isReady && next.isNotBlank() && next != previous && get(packId)["cookie"] == previous) {
+            prefs.edit { putString("$VALUE_PREFIX$packId:cookie", next) }
+        }
+    }
+
+    fun clear(packId: String) = synchronizedOn(this) {
         val prefix = "$VALUE_PREFIX$packId:"
         val keys = prefs.all().keys.filter { it.startsWith(prefix) }
         prefs.edit { keys.forEach { remove(it) } }

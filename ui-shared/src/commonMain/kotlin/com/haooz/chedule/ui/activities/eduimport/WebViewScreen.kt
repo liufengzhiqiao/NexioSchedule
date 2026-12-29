@@ -82,6 +82,7 @@ import com.haooz.chedule.ui.web.NoopWebHost
 import com.haooz.chedule.ui.web.WebHost
 import com.haooz.chedule.ui.web.WebHostConfig
 import com.haooz.chedule.ui.web.WebHostEvents
+import com.haooz.chedule.ui.web.WebWindowMode
 import com.haooz.chedule.uishared.resources.Res
 import com.haooz.chedule.uishared.resources.ic_phone_pc
 import com.haooz.softglass.backdrop.GlassEffectScope
@@ -179,6 +180,7 @@ fun WebViewScreen(
      * 与其让外层再构造一份 config（两处必然漂移），不如在这里把实例交出去。
      */
     onHostReady: (WebHost) -> Unit = {},
+    windowMode: WebWindowMode = WebWindowMode.DEFAULT,
 ) {
     val isTablet = isTabletWidth()
     // iOS 原生文档页把底部悬浮条交给系统控件，本页不再画 Compose 胶囊；Android / 桌面没有 chrome。
@@ -196,7 +198,7 @@ fun WebViewScreen(
     var topColor by remember { mutableStateOf<Color?>(null) }
     var pageTitle by remember(AppLanguage.resolved) { mutableStateOf(CommonStr.loading()) }
     // 平板默认桌面版，手机默认手机版（UA 与视口策略都跟着走，见 WebCompatDelegate）
-    var isDesktopMode by remember { mutableStateOf(isTablet) }
+    var isDesktopMode by remember { mutableStateOf(isTablet || windowMode == WebWindowMode.CHAOXING) }
     val hapticFeedback = LocalHapticFeedback.current
 
     LaunchedEffect(pageTitle) { onPageTitleChanged(pageTitle) }
@@ -325,6 +327,7 @@ fun WebViewScreen(
             scheduleNames = scheduleNames,
             currentScheduleName = currentScheduleName,
             netRecorderEnabled = netRecorderEnabled,
+            windowMode = windowMode,
         ),
         webHostEvents,
     )

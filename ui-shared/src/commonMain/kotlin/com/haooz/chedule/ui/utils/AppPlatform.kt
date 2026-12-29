@@ -14,3 +14,8 @@ val isIosPlatform: Boolean get() = currentAppPlatform() == AppPlatform.Ios
 val isAndroidPlatform: Boolean get() = currentAppPlatform() == AppPlatform.Android
 
 val isDesktopPlatform: Boolean get() = currentAppPlatform() == AppPlatform.Desktop
+
+/** 是否支持学习通作业功能；iOS 端不提供学习通相关入口与界面，其余平台保持完整支持。 */
+fun AppPlatform.supportsChaoxingHomework(): Boolean = this != AppPlatform.Ios
+
+val supportsChaoxingHomework: Boolean get() = currentAppPlatform().supportsChaoxingHomework()

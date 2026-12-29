@@ -25,7 +25,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
                         // 一旦被 400ms 合并窗口挡下，接收器返回后进程被回收就再没人补跑。
                         CourseReminderHelper.rescheduleNow(app)
                     } finally {
-                        result.finish()
+                        HomeworkReminders.refresh(app) { result.finish() }
                     }
                 }
             }

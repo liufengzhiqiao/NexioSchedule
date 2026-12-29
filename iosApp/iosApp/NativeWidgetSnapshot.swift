@@ -5,7 +5,8 @@ import WidgetKit
 
 /// Persists resolved display data; the extension never opens the app's database.
 enum NativeWidgetSnapshot {
-    private static let group = "group.com.haooz.iosschedule"
+    private static let group = Bundle.main.object(forInfoDictionaryKey: "NexioAppGroup") as? String
+        ?? "group.com.haooz.iosschedule"
     private static let log = Logger(subsystem: "com.haooz.iosschedule", category: "widgets")
     private static let queue = DispatchQueue(label: "com.haooz.iosschedule.widget-snapshot")
 

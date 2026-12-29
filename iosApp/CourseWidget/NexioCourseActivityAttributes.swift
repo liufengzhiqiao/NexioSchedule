@@ -52,7 +52,8 @@ public struct NexioCourseActivityAttributes: ActivityAttributes, Codable {
 
 // Auto-generated from the shared five-language string table.
 enum AppL10n {
-    private static let group = "group.com.haooz.iosschedule"
+    private static let group = Bundle.main.object(forInfoDictionaryKey: "NexioAppGroup") as? String
+        ?? "group.com.haooz.iosschedule"
 
     static var language: String {
         if let defaults = UserDefaults(suiteName: group),

@@ -49,6 +49,9 @@ import com.haooz.chedule.i18n.AndroidMiscStr
 import com.haooz.chedule.i18n.ImportStr
 import com.haooz.chedule.reminder.ClassDndHelper
 import com.haooz.chedule.reminder.CourseReminderHelper
+import com.haooz.chedule.reminder.HomeworkReminders
+import com.haooz.chedule.ui.activities.campus.HomeworkNotificationAccess
+import com.haooz.chedule.ui.activities.campus.LocalHomeworkNotificationAccess
 import com.haooz.chedule.reminder.IslandNotificationHelper
 import com.haooz.chedule.ui.activities.main.CourseScheduleApp
 import com.haooz.chedule.ui.activities.main.bitmapRecycler
@@ -125,6 +128,14 @@ class MainActivity : ComponentActivity() {
 
     /** 日历权限请求的等待方；系统权限框是异步回调，用它把结果接回调用点（同 `rememberCalendarSyncAction`）。 */
     private var pendingCalendarPermission: ((Boolean) -> Unit)? = null
+    private var pendingHomeworkPermission: ((Boolean) -> Unit)? = null
+    private val homeworkPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val callback = pendingHomeworkPermission
+        pendingHomeworkPermission = null
+        callback?.invoke(granted && HomeworkReminders.allowed(this))
+    }
 
     // 必须在 STARTED 之前注册：属性初始化正好在 onCreate 之前，跟着宿主生命周期活，不受页面重组影响
     private val calendarPermissionLauncher = registerForActivityResult(
@@ -236,7 +247,22 @@ class MainActivity : ComponentActivity() {
                         pendingRoute = null
                     }
                 }
+                val homeworkAccess = remember(resumeCount) {
+                    HomeworkNotificationAccess(HomeworkReminders.allowed(appContext)) { result ->
+                        when {
+                            HomeworkReminders.allowed(appContext) -> result(true)
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                                    android.content.pm.PackageManager.PERMISSION_GRANTED -> {
+                                pendingHomeworkPermission = result
+                                homeworkPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                            else -> result(false)
+                        }
+                    }
+                }
                 CompositionLocalProvider(
+                    LocalHomeworkNotificationAccess provides homeworkAccess,
                     LocalAppRouter provides router,
                     // 平板设置右栏用自己的局部 router
                     LocalTabletSettingsPaneRouteContent provides { paneRouter, route ->
@@ -280,6 +306,8 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumeCount++
+        HomeworkReminders.refresh(applicationContext)
+        com.haooz.chedule.study.StudySync.resume(applicationContext)
         // 回到前台对账一次：Android 17+ 在后台可能把铃声写入静默吞掉，
         // 那时会话还留着（快照没清），回到前台补一次比等下一节课更早发现
         val app = applicationContext
@@ -311,6 +339,10 @@ class MainActivity : ComponentActivity() {
 
     /** 小部件任意位置点击 = 打开应用 + 刷新全部小部件 */
     private fun refreshWidgetsIfLaunchedFromWidget(intent: Intent?) {
+        if (intent?.action == HomeworkReminders.OPEN) {
+            com.haooz.chedule.data.campus.StudyDesk.route.value = com.haooz.chedule.data.campus.StudyRoute()
+            intent.action = null
+        }
         if (!com.haooz.chedule.widget.WidgetClickHelper.consumeLaunchFlag(intent)) return
         com.haooz.chedule.widget.WidgetUpdateCache.updateInstalledWidgets(this)
     }

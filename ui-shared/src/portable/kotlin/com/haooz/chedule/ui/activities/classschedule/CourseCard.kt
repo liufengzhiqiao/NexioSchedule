@@ -4,6 +4,16 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import com.haooz.chedule.data.campus.HomeworkSubject
+import com.haooz.chedule.data.campus.StudyDesk
+import com.haooz.chedule.data.campus.StudyRoute
+import com.haooz.chedule.i18n.CampusStr
+import com.haooz.chedule.ui.activities.campus.studyNow
+import com.haooz.chedule.ui.activities.campus.LocalStudySnapshot
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -87,6 +97,7 @@ import com.haooz.chedule.ui.utils.courseCardCapture
 import com.haooz.chedule.ui.utils.courseCardNoneTierBacking
 import com.haooz.chedule.ui.utils.isAppDarkTheme
 import com.haooz.chedule.ui.utils.rememberCourseCardCapture
+import com.haooz.chedule.ui.utils.supportsChaoxingHomework
 import com.haooz.nexioui.material.LocalMaterialNoneEnabled
 import com.haooz.nexioui.pressfeedback.DefaultSinkScale
 import com.haooz.nexioui.pressfeedback.DefaultSinkSpec
@@ -545,6 +556,39 @@ fun CourseCard(
             }
         } else {
             this.cardContent()
+        }
+        if (supportsChaoxingHomework && isCurrentWeek && !isCourseCancelled && !isHoliday) {
+            val data by LocalStudySnapshot.current ?: StudyDesk.snapshot.collectAsState()
+            if (data.items.isNotEmpty()) {
+                val count = resolveCourseCardHomeworkBadgeCount(
+                    snapshot = data,
+                    scheduleId = course.scheduleId,
+                    courseName = course.name,
+                    teacher = course.teacher,
+                    now = studyNow(),
+                    isCurrentWeek = isCurrentWeek,
+                    isCourseCancelled = isCourseCancelled,
+                    isHoliday = isHoliday,
+                    chaoxingSupported = supportsChaoxingHomework,
+                )
+                if (count > 0) {
+                    val label = CampusStr.studyCount(count)
+                    Box(
+                        modifier = Modifier.align(if (hasMultipleCourses) Alignment.BottomStart else Alignment.BottomEnd)
+                            .padding(3.dp).clip(ContinuousCapsule()).background(Color(0xFFB83A29))
+                            .semantics { contentDescription = label }
+                            .clickable {
+                                StudyDesk.route.value = StudyRoute(HomeworkSubject(
+                                    data.schedule, course.name.trim(), course.teacher.trim(),
+                                ))
+                            }.padding(horizontal = 5.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(if (count > 99) "99+" else count.toString(), fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold, color = Color.White)
+                    }
+                }
+            }
         }
     }
 }

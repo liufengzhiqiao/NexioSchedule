@@ -173,7 +173,9 @@ class TodayCourseWidgetProviderPad : AppWidgetProvider() {
             emptyList()
         }
 
+        val study = pendingStudyText()
         val signature = buildString {
+            append(study).append('|')
             append(dark).append('|').append(repository.getWidgetPaddingMode())
             append('|').append(WidgetWallpaperRender.signaturePart(WidgetWallpaperStore.KEY_SMALL))
             append('|').append(WidgetMonetColors.signature(monet))
@@ -219,7 +221,7 @@ class TodayCourseWidgetProviderPad : AppWidgetProvider() {
 
             val remainingCount = remainingCourses.size
             val remainingText = if (remainingCount > 0) AndroidWidgetStr.moreClassesN(remainingCount) else AndroidWidgetStr.noOtherClasses()
-            views.setTextViewText(R.id.widget_remaining_text, remainingText)
+            views.studyLink(context, study, R.id.widget_remaining_text, remainingText)
 
             val dotIds = listOf(
                 R.id.widget_dot1, R.id.widget_dot2, R.id.widget_dot3, R.id.widget_dot4,
@@ -240,7 +242,7 @@ class TodayCourseWidgetProviderPad : AppWidgetProvider() {
         } else {
             views.setViewVisibility(R.id.widget_course_content, View.GONE)
             views.setViewVisibility(R.id.widget_empty, View.VISIBLE)
-            views.setTextViewText(R.id.widget_empty_text, emptyText)
+            views.studyLink(context, study, R.id.widget_empty_text, emptyText)
             val dotIds = listOf(
                 R.id.widget_dot1, R.id.widget_dot2, R.id.widget_dot3, R.id.widget_dot4,
                 R.id.widget_dot5, R.id.widget_dot6, R.id.widget_dot7, R.id.widget_dot8

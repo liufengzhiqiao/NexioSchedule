@@ -95,6 +95,7 @@ internal fun CampusLoginScreen(
     filePicker: ScheduleFileController = NoopScheduleFileController,
 ) {
     val repository = remember { CampusPackRepository.shared }
+    val router = LocalAppRouter.current
     val scope = rememberCoroutineScope()
     val hapticFeedback = LocalHapticFeedback.current
     val lang = DisplayLang.tag
@@ -115,6 +116,24 @@ internal fun CampusLoginScreen(
         selectedId?.let { repository.installedPack(it) }
     }
     val viewing = viewingCapability?.takeIf { it.first == selectedPack?.id }?.second
+
+    LaunchedEffect(CampusCookieCaptureSession.signedInPackId, selectedId) {
+        val completed = CampusCookieCaptureSession.signedInPackId ?: return@LaunchedEffect
+        CampusCookieCaptureSession.signedInPackId = null
+        if (completed == selectedId) {
+            showToast(CampusStr.packTestOk())
+            onBack()
+        }
+    }
+
+    fun openPack(pack: CampusPack) {
+        repository.selectPack(pack.id)
+        selectedId = pack.id
+        if (pack.weComPortal != null && !CampusPackStore.isConfigured(pack)) {
+            CampusCookieCaptureSession.request = pack.weComRequest()
+            router.navigate(AppRoute.CampusCookieCapture)
+        }
+    }
 
     fun refresh() {
         if (refreshing) return
@@ -142,10 +161,9 @@ internal fun CampusLoginScreen(
         error = null
         scope.launch {
             try {
-                withContext(ioDispatcher) { repository.downloadPack(summary) }
+                val installed = withContext(ioDispatcher) { repository.downloadPack(summary) }
                 installedIds = repository.installedIds()
-                repository.selectPack(summary.id)
-                selectedId = summary.id
+                openPack(installed)
             } catch (e: Exception) {
                 error = CampusStr.packDownloadFailed(e.message ?: e.toString())
             } finally {
@@ -344,10 +362,7 @@ internal fun CampusLoginScreen(
                 searching = searchQuery.isNotBlank(),
                 installedIds = installedIds,
                 downloadingId = downloadingId,
-                onOpen = {
-                    repository.selectPack(it)
-                    selectedId = it
-                },
+                onOpen = { id -> repository.installedPack(id)?.let(::openPack) },
                 onDownload = { download(it) },
                 onPickDebugPack = { pickDebugPack() },
             )
@@ -600,6 +615,7 @@ private fun CampusPackDetail(
             PackRunnerPanel(
                 pack = pack,
                 capturedCookie = capturedCookie,
+                onCookieUsed = { capturedCookie = null },
                 onRequestCookieCapture = { request ->
                     CampusCookieCaptureSession.request = request
                     router.navigate(AppRoute.CampusCookieCapture)
@@ -627,9 +643,27 @@ private fun CampusPackDetail(
 private fun PackRunnerPanel(
     pack: CampusPack,
     capturedCookie: Pair<String, String>? = null,
+    onCookieUsed: () -> Unit = {},
     onRequestCookieCapture: (CampusCookieCaptureRequest) -> Unit = {},
 ) {
-    // 字段完全由功能包声明驱动，应用侧不裁剪任何学校/字段
+    // 统一认证不展示凭据编辑、导入和测试。验证成功后由门户页保存教务会话。
+    if (pack.weComPortal != null) {
+        val configured = CampusPackStore.isConfigured(pack)
+        Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
+            Text(
+                text = if (configured) CampusStr.webSessionSaved() else CampusStr.portalSignInHint(),
+                color = NexioTheme.colorScheme.onSurfaceVariantSummary,
+                style = NexioTheme.textStyles.body2,
+            )
+            FlatTextButton(
+                text = if (configured) CampusStr.portalSignInAgain() else CampusStr.portalSignIn(),
+                onClick = { onRequestCookieCapture(pack.weComRequest()) },
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+            )
+        }
+        return
+    }
     val colors = NexioTheme.colorScheme
     val lang = DisplayLang.tag
     val runtime = remember { CampusPackRuntime() }
@@ -644,18 +678,10 @@ private fun PackRunnerPanel(
     }
     var testState by remember(pack.id) { mutableStateOf<PackTestState>(PackTestState.Idle) }
 
-    fun save(): Map<String, String> {
-        val resolved = CampusPackStore.resolve(pack, stored, draft.toMap())
-        CampusPackStore.save(pack.id, resolved)
-        stored = resolved
-        draft.putAll(resolved)
-        return resolved
-    }
-
     fun runTest() {
         if (testState == PackTestState.Running) return
         val creds = try {
-            save()
+            CampusPackStore.resolve(pack, stored, draft.toMap())
         } catch (e: Exception) {
             testState = PackTestState.Failed(e.message ?: e.toString())
             return
@@ -663,7 +689,11 @@ private fun PackRunnerPanel(
         testState = PackTestState.Running
         scope.launch {
             testState = try {
-                withContext(ioDispatcher) { runtime.testLogin(pack, creds) }
+                val validated = withContext(ioDispatcher) { runtime.testLogin(pack, creds) }
+                // 扫码未完成、断网等失败不应覆盖上一次验证成功的会话。
+                CampusPackStore.save(pack.id, validated)
+                stored = validated
+                draft.putAll(validated)
                 PackTestState.Ok
             } catch (e: CancellationException) {
                 throw e
@@ -677,8 +707,9 @@ private fun PackRunnerPanel(
     LaunchedEffect(capturedCookie) {
         capturedCookie?.let { [key, value] ->
             draft[key] = value
+            onCookieUsed()
             if (testState != PackTestState.Running) testState = PackTestState.Idle
-            showToast(CampusStr.packCookieDone())
+            if (pack.webSessionUrl != null) runTest() else showToast(CampusStr.packCookieDone())
         }
     }
     val entryUrlField = pack.fields.firstOrNull { it.key.equals("baseUrl", ignoreCase = true) }
@@ -696,10 +727,30 @@ private fun PackRunnerPanel(
     }
 
     val defaultGroup = CampusStr.packAccount()
-    val groups = pack.fields.groupBy { field ->
+    val webEntry = pack.webSessionUrl
+    val groups = pack.fields.filterNot { webEntry != null && it.key in listOf("baseUrl", "cookie") }.groupBy { field ->
         field.group?.resolve(lang)?.trim()?.takeIf { it.isNotEmpty() } ?: defaultGroup
     }
     Column(modifier = Modifier.fillMaxWidth()) {
+        if (webEntry != null) {
+            val label = pack.fields.first { it.key == "cookie" }.label.resolve(lang)
+            Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
+                Text(text = label, fontSize = 17.sp, color = colors.onSurface)
+                Text(
+                    text = if (stored["cookie"].isNullOrBlank()) CampusStr.webLoginHint() else CampusStr.webSessionSaved(),
+                    fontSize = 13.sp, color = colors.onSurfaceVariantSummary,
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
+                FlatTextButton(
+                    text = CampusStr.packCookieFetch(),
+                    enabled = !busy,
+                    onClick = {
+                        draft["baseUrl"] = webEntry
+                        onRequestCookieCapture(CampusCookieCaptureRequest("cookie", label, webEntry, webEntry, true))
+                    },
+                )
+            }
+        }
         groups.entries.forEachIndexed { groupIndex, [title, fields] ->
             if (groupIndex > 0) Spacer(Modifier.height(12.dp))
             SmallTitle(text = title)

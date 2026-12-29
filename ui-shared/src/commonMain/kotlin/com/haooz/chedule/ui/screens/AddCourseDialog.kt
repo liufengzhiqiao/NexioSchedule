@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -122,6 +124,8 @@ import com.haooz.chedule.ui.components.sheetContentBottomInset
 import com.haooz.chedule.ui.components.overlayCardColor
 
 import com.haooz.nexioui.theme.NexioTheme
+import com.haooz.nexioui.navigationback.NavigationBackHandlerFor
+import com.haooz.chedule.ui.utils.blockTouchPassThrough
 import com.haooz.nexioui.scrollhaptic.scrollEndHaptic
 import com.haooz.nexioui.scrolledge.scrollEdge
 
@@ -247,6 +251,7 @@ fun AddCourseDialog(
     sectionTimes: Map<Int, String> = emptyMap(),
     /** 仅新建时指定考试模式；编辑时由 [editingAgenda] 决定。 */
     newExam: Boolean = false,
+    inlineExamEditor: Boolean = false,
 ) {
     val isEdit = course != null
     // 表单状态只随「打开」重建，不能随 show 重置：关闭时还有退出动画
@@ -269,9 +274,9 @@ fun AddCourseDialog(
     // 输入框、选周、配色都会改内容，滚动与卡片入场只改绘制，尺寸检查兜不住，需逐帧补录。
     val contentScroll = rememberScrollState()
     var contentRevealing by remember(openKey) { mutableStateOf(false) }
-    LaunchedEffect(show, openKey) {
+    LaunchedEffect(show, openKey, inlineExamEditor) {
         contentRevealing = false
-        if (!show) return@LaunchedEffect
+        if (!show || inlineExamEditor) return@LaunchedEffect
         contentRevealing = true
         delay(
             CardRevealSpec.START_DELAY_MILLIS +
@@ -563,7 +568,8 @@ fun AddCourseDialog(
     // 平板与手机两套 sheet 壳子只有尺寸与边距不同，内容是同一份
     val sheetContent: @Composable () -> Unit = {
         AddCourseDialogContent(
-            topInset = (if (isTablet) 56.dp else 58.dp) + SheetContentTopGap +
+            animateAgendaCards = !inlineExamEditor,
+            topInset = (if (inlineExamEditor) 0.dp else if (isTablet) 56.dp else 58.dp) + SheetContentTopGap +
                 if (typeSwitchVisible) {
                     SheetHeaderTopPadding + SegmentedControlDefaults.ContainerHeight + 12.dp
                 } else {
@@ -618,7 +624,25 @@ fun AddCourseDialog(
         )
     }
 
-    if (isTablet) {
+    if (inlineExamEditor) {
+        // 校园服务已经在全屏转场层中。直接复用表单，避免再叠加背景采样和毛玻璃抽屉。
+        NavigationBackHandlerFor(enabled = show, onBackCompleted = dismissSheet, onBackCancelled = {})
+        Column(
+            Modifier.fillMaxSize().background(NexioTheme.colorScheme.surface)
+                .blockTouchPassThrough().systemBarsPadding().imePadding(),
+        ) {
+            Box(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 12.dp)) {
+                Text(sheetTitle, style = NexioTheme.textStyles.body1, modifier = Modifier.align(Alignment.Center))
+                Box(Modifier.align(Alignment.CenterStart)) {
+                    FlatTextButton(text = CommonStr.cancel(), onClick = dismissSheet)
+                }
+                Box(Modifier.align(Alignment.CenterEnd)) {
+                    FlatTextButton(text = CommonStr.ok(), onClick = onConfirmClick)
+                }
+            }
+            sheetContent()
+        }
+    } else if (isTablet) {
         BlurBottomSheetTablet(
             show = show,
             title = sheetTitle,
@@ -1291,6 +1315,7 @@ private fun agendaCalendarStrings(): CalendarStrings = CalendarStrings(
 
 @Composable
 private fun AddCourseDialogContent(
+    animateAgendaCards: Boolean,
     isEdit: Boolean,
     isDark: Boolean,
     form: AddCourseFormState,
@@ -1347,10 +1372,10 @@ private fun AddCourseDialogContent(
         if (mode == 1) {
             // 日程：日期 + 起止时间 + 名称备注。不出现周次、节次、教室、教师 ——
             // 那几项都属于「课」，混进来只会让人以为日程也要选周。
-            CardReveal(index = 0) {
+            CardReveal(index = 0, animateEnter = animateAgendaCards) {
                 AgendaInfoCard(form = agendaForm)
             }
-            CardReveal(index = 1) {
+            CardReveal(index = 1, animateEnter = animateAgendaCards) {
                 AgendaScheduleCard(
                     form = agendaForm,
                     onShowDateDialog = onShowAgendaDateDialog,
@@ -1359,7 +1384,7 @@ private fun AddCourseDialogContent(
             }
             var nextIndex = 2
             if (!agendaForm.isExam) {
-                CardReveal(index = nextIndex++) {
+                CardReveal(index = nextIndex++, animateEnter = animateAgendaCards) {
                     AgendaRepeatCard(
                         form = agendaForm,
                         onShowRepeatMenu = onShowAgendaRepeatMenu,
@@ -1369,7 +1394,7 @@ private fun AddCourseDialogContent(
             }
             // 提醒只在接了系统日历的平台上出现：它本质是日历事件上的 Reminders，应用不自己调度
             if (AgendaCalendarBridge.supported) {
-                CardReveal(index = nextIndex++) {
+                CardReveal(index = nextIndex++, animateEnter = animateAgendaCards) {
                     AgendaReminderCard(
                         form = agendaForm,
                         onShowReminderDialog = onShowAgendaReminderMenu,
@@ -1377,7 +1402,7 @@ private fun AddCourseDialogContent(
                 }
             }
             // 日程也有卡片颜色，色板与课程同一套
-            CardReveal(index = nextIndex++) {
+            CardReveal(index = nextIndex++, animateEnter = animateAgendaCards) {
                 ColorCard(
                     title = if (agendaForm.isExam) CampusStr.examColor() else AgendaStr.color(),
                     isDark = isDark,
@@ -1387,7 +1412,7 @@ private fun AddCourseDialogContent(
                 )
             }
             if (agendaForm.item != null) {
-                CardReveal(index = nextIndex) {
+                CardReveal(index = nextIndex, animateEnter = animateAgendaCards) {
                     Button(
                         modifier = Modifier
                             .fillMaxWidth()

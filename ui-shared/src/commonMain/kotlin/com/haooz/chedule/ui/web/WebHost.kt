@@ -44,7 +44,26 @@ class WebHostConfig(
      * 只给 AI 教务导入开：它需要看页面自己打了哪些接口；
      */
     val netRecorderEnabled: Boolean = false,
+    val windowMode: WebWindowMode = WebWindowMode.DEFAULT,
 )
+
+/** 登录和学习通课程都留在当前窗口。异步跳转的允许范围由各自的入口决定。 */
+enum class WebWindowMode {
+    DEFAULT, SCHOOL_PORTAL, CHAOXING;
+
+    fun allowsAsyncOpen(url: String?, entry: String?): Boolean {
+        if (url == null) return false
+        return when (this) {
+            DEFAULT -> false
+            SCHOOL_PORTAL -> entry != null && entry.endsWith('/') && entry.startsWith("https://") && url.startsWith(entry)
+            CHAOXING -> chaoxingOrigin.containsMatchIn(url)
+        }
+    }
+
+    private companion object {
+        val chaoxingOrigin = Regex("""^https://(?:[a-z0-9-]+\.)*chaoxing\.com(?::443)?(?:[/?#]|$)""", RegexOption.IGNORE_CASE)
+    }
+}
 
 /**
  * 宿主向页面回报的事件；宿主须用 `rememberUpdatedState` 持有，避免回调闭包过期。

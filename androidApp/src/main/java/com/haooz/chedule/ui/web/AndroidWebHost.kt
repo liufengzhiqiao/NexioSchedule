@@ -28,6 +28,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -46,7 +47,9 @@ import com.haooz.chedule.data.util.ignoreFailure
 import com.haooz.chedule.i18n.AndroidMiscStr
 import com.haooz.chedule.i18n.SchedStr
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.time.Duration.Companion.milliseconds
 import androidx.core.graphics.createBitmap
 
@@ -238,9 +241,12 @@ fun rememberAndroidWebHost(
         mirrorFrameRunning.set(true)
     }
     val compatDelegate = remember(webView) { WebCompatDelegate(webView) }
+    val importBridge = config.assetJsPath != null || config.netRecorderEnabled
     LaunchedEffect(Unit) {
-        webView.addJavascriptInterface(androidBridge, "AndroidBridge")
-        webView.addJavascriptInterface(WebPostBridge(), "WebPostService")
+        if (importBridge) {
+            webView.addJavascriptInterface(androidBridge, "AndroidBridge")
+            webView.addJavascriptInterface(WebPostBridge(), "WebPostService")
+        }
     }
     // AI 教务导入：document-start 挂网络记录器。注册必须早于首次 loadUrl，
     // 否则页面首屏那几个课表接口已经在钩子安装前发完。
@@ -278,9 +284,15 @@ fun rememberAndroidWebHost(
             }
         }
     }
-    LaunchedEffect(config.isDesktopMode) {
+    val mode = if (importBridge) WebWindowMode.DEFAULT else config.windowMode
+    val cookieScope = rememberCoroutineScope()
+    LaunchedEffect(config.isDesktopMode, mode) {
         forwardSwitched.set(false)
-        compatDelegate.enhanceSettings()
+        compatDelegate.enhanceSettings(singleWindow = mode != WebWindowMode.DEFAULT)
+        if (!importBridge) {
+            webView.settings.allowFileAccess = false
+            webView.settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        }
         // 视口覆盖必须赶在页面自身脚本之前注册，晚了站点就把像素尺寸写死了（登录弹窗会留在屏外）
         compatDelegate.applyDesktopViewportOverride(config.isDesktopMode)
         webView.settings.userAgentString = if (config.isDesktopMode)
@@ -290,6 +302,27 @@ fun rememberAndroidWebHost(
         webView.webViewClient = compatDelegate.wrapWebViewClient(
             @SuppressLint("MissingOnRenderProcessGone")
             object : WebViewClient() {
+                override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                    // 自动点击和等待校方异步响应后再 window.open 都没有浏览器手势。
+                    // 只对对应的学校门户或学习通页面启用，跨出允许范围时立即关闭。
+                    if (mode != WebWindowMode.DEFAULT) {
+                        view.settings.javaScriptCanOpenWindowsAutomatically = mode.allowsAsyncOpen(url, currentConfig.importUrl)
+                    }
+                }
+
+                override fun onPageFinished(view: WebView, url: String?) {
+                    // CAS 经多次 302 返回门户时，起始 URL 可能仍是认证地址。以实际落地页再核对一次。
+                    if (mode != WebWindowMode.DEFAULT && view.url == url) {
+                        val trusted = mode.allowsAsyncOpen(url, currentConfig.importUrl)
+                        view.settings.javaScriptCanOpenWindowsAutomatically = trusted
+                        if (mode == WebWindowMode.CHAOXING && trusted) {
+                            // 由 WebView 按站点设置的有效期落盘，不把学习通凭据复制进应用数据库。
+                            val cookies = CookieManager.getInstance()
+                            cookieScope.launch(Dispatchers.IO) { ignoreFailure { cookies.flush() } }
+                        }
+                    }
+                }
+
                 @Deprecated("Deprecated in Java")
                 override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
                     if (url.isNullOrBlank()) return false
@@ -319,6 +352,11 @@ fun rememberAndroidWebHost(
 
                 @SuppressLint("WebViewClientOnReceivedSslError")
                 override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+                    // 校园登录和作业页不运行教务导入脚本，证书异常时不能继续提交登录信息。
+                    if (!importBridge) {
+                        handler.cancel()
+                        return
+                    }
                     // 子资源证书错误 Chromium 不回调此法（只回调主框架），靠 onReceivedHttpError 与 onConsoleMessage 兜。
                     NexioLog.w("EduImport", AndroidMiscStr.logSslProceedN(error.url, error.primaryError))
                     handler.proceed()
@@ -338,7 +376,7 @@ fun rememberAndroidWebHost(
                                 showToast(AndroidMiscStr.loadFailedN(error.description), longDuration = true)
                             }
                         }
-                    } else {
+                    } else if (importBridge) {
                         // 子资源失败留痕：否则页面异常（无样式/图白/按钮无反应）而日志全无。
                         NexioLog.w(
                             "EduImport",
@@ -352,6 +390,7 @@ fun rememberAndroidWebHost(
                     request: WebResourceRequest,
                     errorResponse: WebResourceResponse
                 ) {
+                    if (!importBridge) return
                     // 4xx/5xx 只走这里（onReceivedError 只报网络层失败）：
                     // 静态资源被 WAF 拦、防盗链、路径改版 404，都在这里现形。
                     val frame = if (request.isForMainFrame) "main" else "sub"
@@ -370,7 +409,8 @@ fun rememberAndroidWebHost(
                     }
                 }
             },
-            config.isDesktopMode
+            config.isDesktopMode,
+            importBridge = importBridge,
         )
 
         webView.webChromeClient = compatDelegate.wrapWebChromeClient(
@@ -435,6 +475,7 @@ fun rememberAndroidWebHost(
                     if (title != null) currentEvents.onTitle(title)
                 }
                 override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                    if (!importBridge) return true
                     consoleMessage?.let {
                         NexioLog.d("EduImport", "JS [${it.messageLevel()}]: ${it.message()} (${it.sourceId()}:${it.lineNumber()})")
                         // 站点脚本库没加载全（典型是 X-Requested-With 被当成非浏览器而降级）：
@@ -476,7 +517,7 @@ fun rememberAndroidWebHost(
             pendingPopupViews.forEach { runCatching { it.destroy() } }
             pendingPopupViews.clear()
             webView.stopLoading()
-            webView.clearCache(true)
+            if (mode != WebWindowMode.CHAOXING) webView.clearCache(true)
             webView.clearHistory()
             webView.removeAllViews()
             webView.destroy()

@@ -2,6 +2,13 @@ package com.haooz.chedule.i18n
 
 /** 课程提醒通知 / 原生实况 / 超级岛文案（非 Composable 上下文，按调用时刻语言取值） */
 object AndroidNotifStr {
+    val homeworkAdded = L("学习通 · %d 项新作业", "Chaoxing · %d new assignments")
+    val homeworkLogin = L("学习通需要重新登录", "Sign in to Chaoxing again")
+    val homeworkLoginHint = L("自动同步已暂停，点此重新验证。已保存的作业仍可查看。", "Sync paused. Tap to sign in. Saved tasks remain available.")
+    val homeworkWidget = L("%d 项作业 · %s", "%d pending · %s")
+    val homeworkChannel = L("学习通作业提醒", "Chaoxing assignment reminders")
+    val homeworkTitle = L("%s · 作业即将截止", "%s · Assignment due soon")
+    val homeworkDue = L("%s\n截止时间 %s（北京时间）", "%s\nDue %s (Beijing time)")
 
     // ---- 通知渠道（名称与描述在系统设置中展示） ----
     val channelReminder = L("课程提醒通知", "Course reminders", "課程提醒通知", "課程提醒通知", "授業リマインダー通知")

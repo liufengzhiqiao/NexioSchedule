@@ -126,7 +126,9 @@ fun bootstrapNexioIos() {
         root = NsFileAppFile(defaultDocumentsDir()),
         readAsset = { path ->
             // 内置学校索引引导用；失败需**抛**，由 SchoolRepository 捕获日志并跳过引导。
-            val resolved = NSBundle.mainBundle.pathForResource(path, null)
+            val resolved = NSBundle.mainBundle.pathForResource(
+                path.substringAfterLast('/'), null, inDirectory = path.substringBeforeLast('/', "").ifEmpty { null },
+            )
                 ?: error(L("内置资源缺失：%s", "Missing built-in resource: %s", "內建資源缺失：%s", "內置資源缺失：%s", "組み込みリソースがありません：%s")(path))
             NSData.dataWithContentsOfFile(resolved)?.toByteArray()
                 ?: error(L("内置资源读取失败：%s", "Failed to read built-in resource: %s", "內建資源讀取失敗：%s", "內置資源讀取失敗：%s", "内蔵リソースの読み込みに失敗しました：%s")(path))

@@ -60,6 +60,7 @@ import com.haooz.chedule.data.backup.ScheduleFileController
 import com.haooz.chedule.data.campus.CampusCreditsStore
 import com.haooz.chedule.data.campus.CampusFieldKind
 import com.haooz.chedule.data.campus.CampusGradeStore
+import com.haooz.chedule.data.campus.CampusPack
 import com.haooz.chedule.data.campus.CampusPackRepository
 import com.haooz.chedule.data.campus.CampusPackStore
 import com.haooz.chedule.data.campus.CampusRecord
@@ -78,6 +79,7 @@ import com.haooz.chedule.ui.components.DocumentPageScaffold
 import com.haooz.chedule.ui.components.LazyPageEmptyState
 import com.haooz.chedule.ui.components.pageTopExtra
 import com.haooz.chedule.ui.components.text.material.Text
+import com.haooz.chedule.ui.utils.supportsChaoxingHomework
 import com.haooz.nexioui.motion.LocalMorphSourceExclusions
 import com.haooz.nexioui.motion.ParallelMorphCoordinator
 import com.haooz.nexioui.motion.TransitionLayerSnapshot
@@ -117,6 +119,8 @@ import com.haooz.nexioui.icon.extended.Refresh
 import com.haooz.nexioui.iconbutton.IconButton
 import com.haooz.softglass.backdrop.GlassBackdrop
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.ceil
 import kotlin.math.floor
 
@@ -149,6 +153,10 @@ internal enum class CampusService(
         CampusStr.credits, CampusIcons.credits, CampusStr.creditsHint,
         accent = Color(0xFF9E87FF)
     ),
+    Homework(
+        CampusStr.homework, CampusIcons.homework, CampusStr.homeworkHint,
+        accent = Color(0xFF3184DE)
+    ),
     ;
 
     companion object {
@@ -167,11 +175,29 @@ internal fun CampusScreen(
     val items by viewModel.agendaItems.collectAsState()
     val minute = rememberAppMinuteClock().minute.intValue
     val today = todayLocalDate()
-    val cacheKey = pull.selectedService
-    val cachedGrades = remember(cacheKey) { CampusGradeStore.load() }
-    val cachedCredits = remember(cacheKey) { CampusCreditsStore.load() }
-    val cachedUpdatedAt = remember(cacheKey) { CampusUpdateStore.load().lastUpdatedAt }
-    val schoolSummary = remember(cacheKey) { loadSchoolSummary() }
+    var cachedGrades by remember { mutableStateOf(CampusGradeStore.load()) }
+    var cachedCredits by remember { mutableStateOf(CampusCreditsStore.load()) }
+    var cachedUpdatedAt by remember { mutableStateOf(CampusUpdateStore.load().lastUpdatedAt) }
+    var schoolSummary by remember { mutableStateOf(loadSchoolSummary()) }
+    // 只在离开可能写入缓存的服务后刷新。进入考试或作业时无需再解析成绩、学分。
+    val service = pull.selectedService
+    val refreshNeeded = remember { mutableSetOf<CampusService>() }
+    LaunchedEffect(service) {
+        if (service != null) {
+            refreshNeeded.add(service)
+            return@LaunchedEffect
+        }
+        if (CampusService.Login in refreshNeeded) {
+            schoolSummary = withContext(Dispatchers.Default) { loadSchoolSummary() }
+        }
+        if (CampusService.Login in refreshNeeded || CampusService.Update in refreshNeeded ||
+            CampusService.Grades in refreshNeeded || CampusService.Credits in refreshNeeded) {
+            cachedGrades = withContext(Dispatchers.Default) { CampusGradeStore.load() }
+            cachedCredits = withContext(Dispatchers.Default) { CampusCreditsStore.load() }
+            cachedUpdatedAt = withContext(Dispatchers.Default) { CampusUpdateStore.load().lastUpdatedAt }
+        }
+        refreshNeeded.clear()
+    }
     val exams = remember(items, today, minute) { examSchedule(items, today, minute) }
     // 图层由页面持有，避免列表项离开可视区域时释放返回动画的源卡。
     val sources = CampusService.entries.associateWith { service ->
@@ -219,6 +245,7 @@ internal fun CampusScreen(
 
     /** 打开一次服务详情：有未退出的全屏会话时忽略；退出中的旧会话不挡新会话并行。 */
     fun openService(service: CampusService) {
+        if (!isCampusServiceEnabled(service)) return
         if (morph.hasBlockingSession) return
         val source = sources.getValue(service)
         val bounds = source.bounds
@@ -242,13 +269,14 @@ internal fun CampusScreen(
         )
         if (page.x !in 0f..rootSize.width.toFloat() || page.y !in 0f..rootSize.height.toFloat()) return
         val hit = CampusService.entries.firstOrNull { service ->
+            if (!isCampusServiceEnabled(service)) return@firstOrNull false
             val bounds = sources.getValue(service).bounds
             !bounds.isEmpty && bounds.contains(page)
         } ?: return
         openService(hit)
     }
 
-    val pageKey = listOf(exams, today, windowSize, cachedUpdatedAt, schoolSummary)
+    val pageKey = listOf(exams, today, windowSize, cachedUpdatedAt, schoolSummary, cachedGrades, cachedCredits)
     NavigationBackHandlerFor(
         enabled = pull.showingCampus && !hasSessions,
         onBackCompleted = onClose,
@@ -325,6 +353,11 @@ internal fun CampusScreen(
                     CampusService.Grades -> CampusGradesScreen(onBack = back)
                     CampusService.Credits -> CampusCreditsScreen(onBack = back)
                     CampusService.Update -> CampusUpdateScreen(viewModel, onBack = back)
+                    CampusService.Homework -> if (supportsChaoxingHomework) {
+                        CampusHomeworkScreen(viewModel, schoolSummary, onBack = back)
+                    } else {
+                        LaunchedEffect(Unit) { back() }
+                    }
                 }
             }
         }
@@ -354,18 +387,32 @@ internal data class SchoolSummary(
     val packName: String = "",
     val account: String = "",
     val configured: Boolean = false,
+    val packId: String = "",
+    val chaoxingPortal: String? = null,
 )
 
-/** 学校登录卡的外显：优先当前选中的功能包，其次已配置、已安装的第一个。 */
-internal fun loadSchoolSummary(): SchoolSummary {
-    val repository = CampusPackRepository.shared
-    val installed = repository.installedPacks()
-    if (installed.isEmpty()) return SchoolSummary()
-    val selectedId = repository.selectedPackId()
-    val pack = installed.firstOrNull { it.id == selectedId }
-        ?: installed.firstOrNull { CampusPackStore.isConfigured(it) }
-        ?: installed.first()
-    val stored = CampusPackStore.get(pack.id)
+internal fun effectiveChaoxingPortal(
+    portal: String?,
+    chaoxingSupported: Boolean = supportsChaoxingHomework,
+): String? = portal?.takeIf { chaoxingSupported && it.isNotBlank() }
+
+internal fun isCampusServiceEnabled(
+    service: CampusService,
+    chaoxingSupported: Boolean = supportsChaoxingHomework,
+): Boolean = service != CampusService.Homework || chaoxingSupported
+
+internal fun shouldShowChaoxingHomeworkEntry(
+    school: SchoolSummary,
+    chaoxingSupported: Boolean = supportsChaoxingHomework,
+): Boolean = isCampusServiceEnabled(CampusService.Homework, chaoxingSupported) &&
+    !school.chaoxingPortal.isNullOrBlank()
+
+internal fun schoolSummaryFor(
+    pack: CampusPack,
+    stored: Map<String, String>,
+    configured: Boolean,
+    chaoxingSupported: Boolean = supportsChaoxingHomework,
+): SchoolSummary {
     val field = pack.fields.firstOrNull {
         it.required && it.kind == CampusFieldKind.TEXT && stored[it.key].orEmpty().isNotBlank()
     }
@@ -380,7 +427,28 @@ internal fun loadSchoolSummary(): SchoolSummary {
     return SchoolSummary(
         packName = pack.name.resolve(DisplayLang.tag).ifBlank { pack.id },
         account = account,
+        configured = configured,
+        packId = pack.id,
+        chaoxingPortal = effectiveChaoxingPortal(pack.chaoxingPortal, chaoxingSupported),
+    )
+}
+
+/** 学校登录卡的外显：优先当前选中的功能包，其次已配置、已安装的第一个。 */
+internal fun loadSchoolSummary(
+    chaoxingSupported: Boolean = supportsChaoxingHomework,
+): SchoolSummary {
+    val repository = CampusPackRepository.shared
+    val installed = repository.installedPacks()
+    if (installed.isEmpty()) return SchoolSummary()
+    val selectedId = repository.selectedPackId()
+    val pack = installed.firstOrNull { it.id == selectedId }
+        ?: installed.firstOrNull { CampusPackStore.isConfigured(it) }
+        ?: installed.first()
+    return schoolSummaryFor(
+        pack = pack,
+        stored = CampusPackStore.get(pack.id),
         configured = CampusPackStore.isConfigured(pack),
+        chaoxingSupported = chaoxingSupported,
     )
 }
 
@@ -394,12 +462,31 @@ internal fun CampusEntries(
     school: SchoolSummary = SchoolSummary(),
     entryModifier: @Composable (CampusService) -> Modifier,
     onOpen: (CampusService) -> Unit,
+    chaoxingSupported: Boolean = supportsChaoxingHomework,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SchoolEntry(
             school,
             entryModifier(CampusService.Login),
             onClick = { onOpen(CampusService.Login) })
+        if (shouldShowChaoxingHomeworkEntry(school, chaoxingSupported)) {
+            val study by com.haooz.chedule.data.campus.StudyDesk.snapshot.collectAsState()
+            val pending = study.pending(studyNow())
+            val nearest = pending.firstOrNull()
+            ServiceEntry(
+                CampusService.Homework, entryModifier(CampusService.Homework),
+                onClick = { onOpen(CampusService.Homework) },
+            ) {
+                Text(
+                    if (nearest == null) {
+                        if (study.updatedAt > 0) CampusStr.studyCount(0) else CampusStr.homeworkHint()
+                    } else listOf(CampusStr.studyCount(pending.size), nearest.subject.name, nearest.task.title,
+                        nearest.task.deadline).filter { it.isNotBlank() }.joinToString(" · "),
+                    maxLines = 2, overflow = TextOverflow.Ellipsis, style = NexioTheme.textStyles.footnote1,
+                    color = NexioTheme.colorScheme.onSurfaceVariantSummary,
+                )
+            }
+        }
         // 按列独立排版，考试预览变高时只推开它下方的课表更新。
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             repeat(2) { column ->
@@ -761,6 +848,11 @@ private fun Modifier.closeAtEnd(onClose: () -> Unit): Modifier {
 
 /** 入口和空态共用同一组轮廓，着色由各自的 Icon 提供。 */
 internal object CampusIcons {
+    val homework = outline(
+        "CourseTasks",
+        "M7 3 H17 Q20 3 20 6 V18 Q20 21 17 21 H7 Q4 21 4 18 V6 Q4 3 7 3 Z " +
+            "M8 8 H16 M8 12 H12 M8 16 L10 18 L15 13",
+    )
     val exams = outline(
         "ExamTicket",
         "M5 4.5 H19 Q22 4.5 22 7.5 V9.5 C18.8 9.9 18.8 14.1 22 14.5 V16.5 " +

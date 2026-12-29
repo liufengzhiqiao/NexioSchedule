@@ -28,34 +28,62 @@ val enableIos = (project.findProperty("nexio.ios") as? String)?.toBoolean() ?: f
 // ── Rust 像素算子（iOS） ────────────────────────────────────────────────────
 
 val rustCrateDir = rootProject.layout.projectDirectory.dir("native/nexio-native")
-val rustCargoBinary: String? = sequenceOf(
-    System.getenv("CARGO_HOME")?.let { File(it, "bin/cargo") },
-    File(System.getProperty("user.home"), ".cargo/bin/cargo"),
-).filterNotNull().firstOrNull { it.canExecute() }?.absolutePath
+val rustCargoBinary: String? = sequence {
+    System.getenv("CARGO_HOME")?.let { yield(File(it, "bin/cargo")) }
+    yield(File(System.getProperty("user.home"), ".cargo/bin/cargo"))
+    System.getenv("PATH")?.split(File.pathSeparator)?.forEach { dir ->
+        if (dir.isNotBlank()) yield(File(dir, "cargo"))
+    }
+    yield(File("/opt/homebrew/bin/cargo"))
+    yield(File("/usr/local/bin/cargo"))
+}.firstOrNull { it.canExecute() }?.absolutePath
 
 val rustIosTargets = mapOf(
     "iosArm64" to "aarch64-apple-ios",
     "iosSimulatorArm64" to "aarch64-apple-ios-sim",
 )
-val rustIosTasks = rustIosTargets.mapValues { (_, rustTarget) ->
-    tasks.register<Exec>(
-        "buildRustIos" + rustTarget.split('-').joinToString("") { it.replaceFirstChar(Char::uppercaseChar) },
-    ) {
-        group = "rust"
-        description = "cargo 编译 libnexio_native.a（$rustTarget）"
-        workingDir = rustCrateDir.asFile
-        inputs.dir(rustCrateDir.dir("src"))
-        inputs.file(rustCrateDir.file("Cargo.toml"))
-        outputs.file(rustCrateDir.file("target/$rustTarget/release/libnexio_native.a"))
-        commandLine(
-            rustCargoBinary ?: error("缺少 cargo，无法编译 iOS 端 Rust 像素算子"),
-            "build", "--release", "--target", rustTarget,
-        )
-    }
-}
 if (enableIos) {
-    tasks.matching { it.name.startsWith("link") && it.name.contains("Ios") }.configureEach {
-        dependsOn(rustIosTasks.values)
+    val rustIosTasks = rustIosTargets.mapValues { (_, rustTarget) ->
+        tasks.register<Exec>(
+            "buildRustIos" + rustTarget.split('-').joinToString("") { it.replaceFirstChar(Char::uppercaseChar) },
+        ) {
+            group = "rust"
+            description = "cargo 编译 libnexio_native.a（$rustTarget）"
+            workingDir = rustCrateDir.asFile
+            inputs.dir(rustCrateDir.dir("src"))
+            inputs.dir(rustCrateDir.dir("include"))
+            inputs.file(rustCrateDir.file("Cargo.toml"))
+            inputs.file(rustCrateDir.file("Cargo.lock"))
+            outputs.file(rustCrateDir.file("target/$rustTarget/release/libnexio_native.a"))
+            val cargoBin = rustCargoBinary ?: error("缺少 cargo，无法编译 iOS 端 Rust 像素算子")
+            val cargoDir = File(cargoBin).parent
+            val currentPath = System.getenv("PATH").orEmpty()
+            if (!cargoDir.isNullOrBlank()) {
+                environment("PATH", if (currentPath.isBlank()) cargoDir else "$cargoDir${File.pathSeparator}$currentPath")
+            }
+            // Xcode Run Script 会把 SDKROOT / IPHONEOS_DEPLOYMENT_TARGET 注入环境；
+            // cargo 编译宿主机 build.rs / proc-macro 时必须清掉这些目标 SDK 变量，否则链接报 macOS/iOS 混编错误。
+            commandLine(
+                "/usr/bin/env",
+                "-u", "SDKROOT",
+                "-u", "IPHONEOS_DEPLOYMENT_TARGET",
+                "-u", "PLATFORM_NAME",
+                "-u", "EFFECTIVE_PLATFORM_NAME",
+                "-u", "TOOLCHAINS",
+                cargoBin,
+                "build", "--release", "--target", rustTarget,
+            )
+        }
+    }
+    // nexio.def 要在 cinterop 阶段读取静态库（:core 的 cinteropNexio* 也在 core/build.gradle.kts 显式声明依赖）。
+    rustIosTasks.forEach { (target, rust) ->
+        val suffix = target.replaceFirstChar(Char::uppercaseChar)
+        tasks.matching {
+            it.name == "cinteropNexio$suffix" ||
+                (it.name.startsWith("link") && it.name.endsWith(suffix))
+        }.configureEach {
+            dependsOn(rust)
+        }
     }
 }
 

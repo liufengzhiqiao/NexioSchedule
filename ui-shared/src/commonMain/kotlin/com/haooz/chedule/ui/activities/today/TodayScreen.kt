@@ -150,6 +150,7 @@ import com.haooz.chedule.ui.utils.courseCardSolidBacking
 import com.haooz.chedule.ui.utils.isAppDarkTheme
 import com.haooz.chedule.ui.utils.rememberCourseCardCapture
 import com.haooz.chedule.ui.utils.rememberCourseCardCaptures
+import com.haooz.chedule.ui.utils.supportsChaoxingHomework
 import com.haooz.chedule.viewmodel.CourseViewModel
 import com.haooz.chedule.viewmodel.SettingsViewModel
 import com.haooz.nexioui.button.ButtonDefaults
@@ -1972,6 +1973,9 @@ private fun TodayFixedHeader(
                 glassStyle = glassStyle,
             )
         }
+        }
+        if (supportsChaoxingHomework && pageDate == todayLocalDate()) {
+            com.haooz.chedule.ui.activities.campus.StudyToday(Modifier.padding(horizontal = horizontalPadding))
         }
         if (showAssistant && assistant != null) {
             PageMountGate(threshold = 2) {

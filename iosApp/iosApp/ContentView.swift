@@ -759,17 +759,20 @@ private final class NativeChromeController: UITabBarController, UITabBarControll
         view.backgroundColor = .clear
         view.isOpaque = false
         delegate = self
+        #if !NEXIO_NO_IOS271_SDK
         if #available(iOS 27.1, *) {
             registerForTraitChanges(UITraitCollection.systemTraitsAffectingVerticalBarEdge) {
                 (controller: NativeChromeController, _: UITraitCollection) in
                 controller.updateTransitionDirection()
             }
         }
+        #endif
     }
 
     /// `verticalBarEdge`（leading/trailing）= 折叠屏 iPhone 折叠态：tab bar 竖排到侧边、状态栏移到右侧、顶部无状态栏。形态只认这个 trait（高度算 0 分不出「顶部没有」与「被导航栏吃光」）。
     func updateTransitionDirection() {
         let vertical: Bool
+        #if !NEXIO_NO_IOS271_SDK
         if #available(iOS 27.1, *) {
             switch traitCollection.verticalBarEdge {
             case .leading, .trailing: vertical = true
@@ -779,6 +782,9 @@ private final class NativeChromeController: UITabBarController, UITabBarControll
         } else {
             vertical = false
         }
+        #else
+        vertical = false
+        #endif
         onTransitionDirectionChange?(vertical)
         // 排除 iPad：它把 tab bar 挪到侧边时同样报 verticalBarEdge，但顶部一直有状态栏
         onVerticalBarEdgeChange?(vertical && traitCollection.userInterfaceIdiom == .phone)

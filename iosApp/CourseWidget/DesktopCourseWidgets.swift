@@ -41,7 +41,8 @@ struct DesktopWidgetSnapshot: Codable {
 }
 
 enum DesktopWidgetSnapshotStore {
-    static let appGroupIdentifier = "group.com.haooz.iosschedule"
+    static let appGroupIdentifier = Bundle.main.object(forInfoDictionaryKey: "NexioAppGroup") as? String
+        ?? "group.com.haooz.iosschedule"
     static let fileName = "widget-snapshot.json"
 
     static var snapshotURL: URL? {

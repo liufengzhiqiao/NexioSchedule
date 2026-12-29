@@ -1,0 +1,304 @@
+name: iOS Unsigned IPA
+
+# 无 Mac 环境下通过 GitHub Actions 构建未签名 iOS .ipa（支持自签/侧载安装）。
+# - 部署目标维持 Config.xcconfig 的 IPHONEOS_DEPLOYMENT_TARGET = 26.1
+# - 使用 macos-26 runner（Apple Silicon，自带 Xcode 26.x / iOS 26.1+ SDK）；
+#   如需显式使用 Xcode 27.1+ SDK，可将 runs-on 切到 xcode-27。
+# - 构建产物默认输出 full（含桌面/锁屏小组件与实时活动扩展）与 lite（剔除小组件，适配免费 Apple ID 3 App ID 限制）。
+
+on:
+  push:
+    branches: [feat/ios-nuc-ipa]
+  workflow_dispatch:
+    inputs:
+      bundle_id:
+        description: '自定义主 App Bundle ID（App Group 自动派生为 group.<bundle_id>）'
+        required: true
+        default: 'com.haooz.iosschedule'
+        type: string
+      package_variant:
+        description: '打包变体：both=同时产出完整版与精简版，full=含小组件，lite=无小组件（省免费 Apple ID 的 App ID 名额）'
+        required: true
+        default: 'both'
+        type: choice
+        options:
+          - both
+          - full
+          - lite
+      configuration:
+        description: 'Xcode 构建配置（正式安装建议 Release）'
+        required: true
+        default: 'Release'
+        type: choice
+        options:
+          - Release
+          - Debug
+
+concurrency:
+  group: ios-ipa-${{ github.ref }}-${{ inputs.configuration || 'Release' }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-ipa:
+    name: Build Unsigned iOS IPA (${{ inputs.configuration || 'Release' }})
+    runs-on: macos-26
+    timeout-minutes: 60
+
+    steps:
+      - name: Validate workflow inputs
+        env:
+          BUNDLE_ID: ${{ inputs.bundle_id || 'com.haooz.iosschedule' }}
+          PACKAGE_VARIANT: ${{ inputs.package_variant || 'both' }}
+          CONFIG: ${{ inputs.configuration || 'Release' }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$BUNDLE_ID" =~ ^[A-Za-z][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)+$ ]]; then
+            echo "::error::非法 bundle_id: '$BUNDLE_ID'。请使用反向域名格式，例如 com.example.nexioschedule（仅允许字母、数字、连字符和点）。"
+            exit 1
+          fi
+          echo "bundle_id=$BUNDLE_ID"
+          echo "package_variant=$PACKAGE_VARIANT"
+          echo "configuration=$CONFIG"
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select newest Xcode & verify iOS SDK >= 26.1
+        run: |
+          set -euo pipefail
+          best_xcode=""
+          best_ver="0.0"
+
+          version_ge() {
+            # 返回 0 表示 $1 >= $2（按点分数字逐段比较）
+            awk -v a="$1" -v b="$2" 'BEGIN {
+              na = split(a, va, "."); nb = split(b, vb, ".");
+              n = (na > nb ? na : nb);
+              for (i = 1; i <= n; i++) {
+                xa = (i <= na ? va[i] + 0 : 0);
+                xb = (i <= nb ? vb[i] + 0 : 0);
+                if (xa > xb) exit 0;
+                if (xa < xb) exit 1;
+              }
+              exit 0;
+            }'
+          }
+
+          echo "已安装的 Xcode 列表："
+          for app in /Applications/Xcode*.app; do
+            [ -d "$app" ] || continue
+            ver=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" 2>/dev/null || echo "0.0")
+            echo "  - $app (version $ver)"
+            if [ -z "$best_xcode" ] || version_ge "$ver" "$best_ver"; then
+              best_ver="$ver"
+              best_xcode="$app"
+            fi
+          done
+
+          if [ -z "$best_xcode" ]; then
+            echo "::error::未在 /Applications 下找到任何 Xcode*.app。"
+            exit 1
+          fi
+
+          echo "选择最新 Xcode: $best_xcode (version $best_ver)"
+          sudo xcode-select -s "$best_xcode/Contents/Developer"
+          xcodebuild -version
+          xcodebuild -showsdks
+
+          IOS_SDK_VER=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "当前 iphoneos SDK 版本: $IOS_SDK_VER"
+
+          if ! version_ge "$IOS_SDK_VER" "26.1"; then
+            echo "::error::当前 runner 的 iphoneos SDK 为 $IOS_SDK_VER，低于项目要求的 IPHONEOS_DEPLOYMENT_TARGET=26.1。请将 workflow 的 runs-on 切到提供 Xcode 26.1+ / iOS 26.1+ SDK 的 macOS runner（如 macos-26 或 xcode-27）。"
+            exit 1
+          fi
+
+          # ContentView.swift 中的折叠屏 verticalBarEdge 适配使用 iOS 27.1 新增 API；
+          # 若当前 SDK 为 26.1..27.0，自动启用编译条件跳过该分支，保证 Xcode 26.x 上零报错通过。
+          if ! version_ge "$IOS_SDK_VER" "27.1"; then
+            echo "iphoneos SDK ($IOS_SDK_VER) < 27.1，自动开启 NEXIO_NO_IOS271_SDK 兼容标志。"
+            echo "EXTRA_SWIFT_FLAGS=-DNEXIO_NO_IOS271_SDK" >> "$GITHUB_ENV"
+          else
+            echo "iphoneos SDK ($IOS_SDK_VER) >= 27.1，完整编译 iOS 27.1 特性。"
+            echo "EXTRA_SWIFT_FLAGS=" >> "$GITHUB_ENV"
+          fi
+
+      # gradle/gradle-daemon-jvm.properties 要求 toolchainVersion=25
+      - name: Set up JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Set up Rust (aarch64-apple-ios)
+        run: |
+          set -euo pipefail
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+              sh -s -- -y --profile minimal --default-toolchain stable
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-apple-ios
+          rustc --version
+          cargo --version
+
+      - name: Verify bundled campus pack & pre-build Rust static library
+        run: |
+          set -euo pipefail
+          test -f iosApp/campus/preview.json
+          jq -e '.id == "nuc" and .protocol_version == 2' iosApp/campus/preview.json >/dev/null
+
+          # 在进入 xcodebuild 之前先启动 Gradle daemon 并预编 Rust 静态库，
+          # 确保 daemon 继承干净的 macOS 宿主环境（无 Xcode SDKROOT 污染），且 libnexio_native.a 就位。
+          sh ./gradlew -Pnexio.ios=true :ui-shared:buildRustIosAarch64AppleIos --stacktrace
+          ls -lh native/nexio-native/target/aarch64-apple-ios/release/libnexio_native.a
+
+      - name: Build unsigned iOS app (xcodebuild)
+        env:
+          BUNDLE_ID: ${{ inputs.bundle_id || 'com.haooz.iosschedule' }}
+          CONFIG: ${{ inputs.configuration || 'Release' }}
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          XCODE_EXTRA_ARGS=()
+          if [ -n "${EXTRA_SWIFT_FLAGS:-}" ]; then
+            XCODE_EXTRA_ARGS+=("OTHER_SWIFT_FLAGS=\$(inherited) ${EXTRA_SWIFT_FLAGS}")
+          fi
+
+          xcodebuild \
+            -project iosApp/iosApp.xcodeproj \
+            -scheme iosApp \
+            -configuration "$CONFIG" \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            NEXIO_APP_ID="$BUNDLE_ID" \
+            ${XCODE_EXTRA_ARGS[@]+"${XCODE_EXTRA_ARGS[@]}"} \
+            build 2>&1 | tee build/xcodebuild.log
+
+      - name: Verify built app & package unsigned IPA(s)
+        env:
+          BUNDLE_ID: ${{ inputs.bundle_id || 'com.haooz.iosschedule' }}
+          PACKAGE_VARIANT: ${{ inputs.package_variant || 'both' }}
+          CONFIG: ${{ inputs.configuration || 'Release' }}
+        run: |
+          set -euo pipefail
+          APP_DIR="build/DerivedData/Build/Products/${CONFIG}-iphoneos/NexioSchedule.app"
+          if [ ! -d "$APP_DIR" ]; then
+            echo "::error::未找到编译产物: $APP_DIR"
+            exit 1
+          fi
+
+          EXPECTED_GROUP="group.${BUNDLE_ID}"
+          ACTUAL_BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_DIR/Info.plist")
+          ACTUAL_APP_GROUP=$(/usr/libexec/PlistBuddy -c 'Print :NexioAppGroup' "$APP_DIR/Info.plist")
+          echo "主 App Info.plist: CFBundleIdentifier=$ACTUAL_BUNDLE_ID, NexioAppGroup=$ACTUAL_APP_GROUP"
+
+          if [ "$ACTUAL_BUNDLE_ID" != "$BUNDLE_ID" ]; then
+            echo "::error::CFBundleIdentifier 不匹配：期望 '$BUNDLE_ID'，实际 '$ACTUAL_BUNDLE_ID'"
+            exit 1
+          fi
+          if [ "$ACTUAL_APP_GROUP" != "$EXPECTED_GROUP" ]; then
+            echo "::error::NexioAppGroup 不匹配：期望 '$EXPECTED_GROUP'，实际 '$ACTUAL_APP_GROUP'"
+            exit 1
+          fi
+
+          if [ ! -f "$APP_DIR/campus/preview.json" ]; then
+            echo "::error::主 App 缺失内置校园包: $APP_DIR/campus/preview.json"
+            exit 1
+          fi
+          jq -e '.id == "nuc"' "$APP_DIR/campus/preview.json" >/dev/null
+
+          if [ ! -d "$APP_DIR/PlugIns/CourseWidget.appex" ]; then
+            echo "::error::主 App 缺失小组件扩展: $APP_DIR/PlugIns/CourseWidget.appex"
+            exit 1
+          fi
+          WIDGET_BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_DIR/PlugIns/CourseWidget.appex/Info.plist")
+          WIDGET_APP_GROUP=$(/usr/libexec/PlistBuddy -c 'Print :NexioAppGroup' "$APP_DIR/PlugIns/CourseWidget.appex/Info.plist")
+          echo "小组件 Info.plist: CFBundleIdentifier=$WIDGET_BUNDLE_ID, NexioAppGroup=$WIDGET_APP_GROUP"
+
+          if [ "$WIDGET_BUNDLE_ID" != "${BUNDLE_ID}.CourseWidget" ]; then
+            echo "::error::CourseWidget CFBundleIdentifier 不匹配：期望 '${BUNDLE_ID}.CourseWidget'，实际 '$WIDGET_BUNDLE_ID'"
+            exit 1
+          fi
+          if [ "$WIDGET_APP_GROUP" != "$EXPECTED_GROUP" ]; then
+            echo "::error::CourseWidget NexioAppGroup 不匹配：期望 '$EXPECTED_GROUP'，实际 '$WIDGET_APP_GROUP'"
+            exit 1
+          fi
+
+          OUT_DIR="$PWD/build/ipa"
+          STAGE_DIR="$PWD/build/stage"
+          rm -rf "$OUT_DIR" "$STAGE_DIR"
+          mkdir -p "$OUT_DIR" "$STAGE_DIR"
+
+          if [ "$PACKAGE_VARIANT" = "both" ] || [ "$PACKAGE_VARIANT" = "full" ]; then
+            FULL_STAGE="$STAGE_DIR/full"
+            mkdir -p "$FULL_STAGE/Payload"
+            ditto "$APP_DIR" "$FULL_STAGE/Payload/NexioSchedule.app"
+            (cd "$FULL_STAGE" && zip -qry "$OUT_DIR/NexioSchedule-NUC-iOS-full.ipa" Payload)
+          fi
+
+          if [ "$PACKAGE_VARIANT" = "both" ] || [ "$PACKAGE_VARIANT" = "lite" ]; then
+            LITE_STAGE="$STAGE_DIR/lite"
+            mkdir -p "$LITE_STAGE/Payload"
+            ditto "$APP_DIR" "$LITE_STAGE/Payload/NexioSchedule.app"
+            rm -rf "$LITE_STAGE/Payload/NexioSchedule.app/PlugIns/CourseWidget.appex"
+            rmdir "$LITE_STAGE/Payload/NexioSchedule.app/PlugIns" 2>/dev/null || true
+            if [ -e "$LITE_STAGE/Payload/NexioSchedule.app/PlugIns/CourseWidget.appex" ]; then
+              echo "::error::lite 变体未能移除 CourseWidget.appex"
+              exit 1
+            fi
+            test -f "$LITE_STAGE/Payload/NexioSchedule.app/campus/preview.json"
+            (cd "$LITE_STAGE" && zip -qry "$OUT_DIR/NexioSchedule-NUC-iOS-lite.ipa" Payload)
+          fi
+
+          (cd "$OUT_DIR" && shasum -a 256 *.ipa > SHA256SUMS.txt)
+          ls -lh "$OUT_DIR"
+          cat "$OUT_DIR/SHA256SUMS.txt"
+
+          {
+            echo "## iOS Unsigned IPA 构建结果"
+            echo ""
+            echo "- **Configuration**: \`$CONFIG\`"
+            echo "- **Bundle ID**: \`$BUNDLE_ID\`"
+            echo "- **App Group**: \`$EXPECTED_GROUP\`"
+            echo "- **Variant**: \`$PACKAGE_VARIANT\`"
+            echo "- **Bundled Campus Pack**: \`campus/preview.json\` (id=\`nuc\`)"
+            echo ""
+            echo "### SHA-256 校验"
+            echo '```text'
+            cat "$OUT_DIR/SHA256SUMS.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload IPA artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: NexioSchedule-NUC-iOS-${{ inputs.configuration || 'Release' }}-${{ inputs.package_variant || 'both' }}
+          path: |
+            build/ipa/*.ipa
+            build/ipa/SHA256SUMS.txt
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload xcodebuild log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-xcodebuild-log-${{ inputs.configuration || 'Release' }}
+          path: build/xcodebuild.log
+          retention-days: 7
+          if-no-files-found: ignore

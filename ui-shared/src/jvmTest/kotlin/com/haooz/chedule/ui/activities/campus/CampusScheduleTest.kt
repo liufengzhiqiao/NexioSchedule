@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
@@ -18,6 +20,9 @@ import com.haooz.chedule.data.model.ExamInfo
 import com.haooz.chedule.i18n.AppLanguage
 import com.haooz.chedule.i18n.LanguagePref
 import com.haooz.chedule.ui.screens.AgendaFormState
+import com.haooz.chedule.ui.screens.AddCourseDialog
+import com.haooz.chedule.ui.utils.LocalForcedDarkTheme
+import com.haooz.softglass.backdrop.backdrops.rememberLayerBackdrop
 import com.haooz.nexioui.theme.NexioTheme
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -77,6 +82,52 @@ class CampusScheduleTest {
     private fun examOn(name: String, date: String) = exam.copy(
         id = name, title = name, date = date, location = "B203", exam = ExamInfo(seat = "07"),
     )
+
+    @Test
+    fun tabletExamEditorRendersAndReopensWithoutASheet() {
+        val selected = mutableStateOf<AgendaItem?>(null)
+        val scene = ImageComposeScene(1072, 720, density = Density(1f)) {
+            NexioTheme(isDark = false) {
+                val backdrop = rememberLayerBackdrop()
+                selected.value?.let { item ->
+                    CompositionLocalProvider(LocalForcedDarkTheme provides false) {
+                        AddCourseDialog(
+                            show = true, course = null, selectedDay = 0, editingAgenda = item,
+                            inlineExamEditor = true, liquidGlassBackdrop = backdrop,
+                            onDismiss = { selected.value = null }, onConfirm = {}, onDelete = {},
+                        )
+                    }
+                }
+            }
+        }
+        try {
+            var time = 0L
+            fun render() = scene.render(time.also { time += 100_000_000L })
+            render().close()
+            for (title in listOf("Math", "Physics")) {
+                selected.value = examOn(title, "2027-01-20")
+                // 第一帧就要看到科目和时间，不能等卡片逐项入场。
+                render().use { frame ->
+                    Bitmap.makeFromImage(frame).use { pixels ->
+                        val background = pixels.getColor(1, 1)
+                        assertTrue(background ushr 24 > 0)
+                        // 标题与表单均须可见，不能只画出一层遮罩。
+                        assertTrue((5..50).any { y -> (400..672).any { x -> pixels.getColor(x, y) != background } })
+                        assertNotEquals(background, pixels.getColor(120, 105))
+                        assertNotEquals(background, pixels.getColor(120, 326))
+                    }
+                }
+                selected.value = null
+                render().use { frame ->
+                    Bitmap.makeFromImage(frame).use { pixels ->
+                        assertEquals(0, pixels.getColor(120, 100) ushr 24)
+                    }
+                }
+            }
+        } finally {
+            scene.close()
+        }
+    }
 
     @Test
     fun januarySharesAutumnAndOnlyCurrentTermSkipsItsHeading() {

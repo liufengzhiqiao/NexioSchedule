@@ -137,9 +137,10 @@ private const val FLIGHT_DURATION_NANOS = 480_000_000f
  */
 internal object TabletTabTransitionSpec {
     /** 旧页 1.0 → SCALE_MIN，新页 SCALE_MIN → 1.0 */
-    const val SCALE_MIN = 0.98f
+    const val SCALE_MIN = 0.99f
+    // 引导页仍使用这项参数，主界面不再创建全屏模糊层。
     const val MAX_BLUR_DP = 8f
-    const val DURATION_MS = 270
+    const val DURATION_MS = 220
 }
 
 /** 列星期 → 数据（星期, 周次）：几何非当前页（翻周未落定）就退回列星期，否则信任映射（同周调休的映射周就是浏览周）。 */
@@ -798,7 +799,7 @@ class CourseScheduleAppState {
         ScheduleWeekContent.isHoliday(currentViewingWeek, totalWeeks, weeksWithContent)
 
     // 主界面切页不做圆角裁切：各 tab 页都方角铺满。
-    // 平板（rail）走自己的缩放 / 模糊淡入淡出转场（见 TabletTabTransitionSpec），
+    // 平板（rail）走自己的缩放 / 淡入淡出转场（见 TabletTabTransitionSpec），
     // 位置仍是瞬时 snapTo，所以这里依旧不需要为横向平移动画撑满尺寸。
     val mainTabTransitionAnimated get() = navBarStyle != "rail"
     val settingsPageClipModifier
@@ -826,6 +827,8 @@ class CourseScheduleAppState {
         tabletTabTransition.floatValue = 0f
         tabletTabTransitionActive = true
         switch()
+        // 非常驻页首次组合和测量较重，先让宿主提交新页，避免首帧吃掉动画时长。
+        if (mainTabPosition.currentPage >= 2) withFrameNanos { }
         // 逐帧写 float state：graphicsLayer 订阅 draw 阶段，不用赌 Animatable.value 的可观察性
         animate(
             initialValue = 0f,
@@ -837,7 +840,7 @@ class CourseScheduleAppState {
         ) { value, _ ->
             tabletTabTransition.floatValue = value
         }
-        // p=1 时新页 alpha=1 / scale=1 / blur=0，与稳态像素一致：
+        // p=1 时新页 alpha=1 / scale=1，与稳态像素一致：
         // 先清旧页登记再摘 layer，中间没有任何跳变。
         tabletTransitionFrom = -1
         tabletTabTransitionActive = false
@@ -851,7 +854,7 @@ class CourseScheduleAppState {
             (index != selectedTab || mainTabPosition.currentPage != index)
         ) {
             // 起点必须取「当前真正显示的页」：selectedTab 可能已被别的入口提前写成目标页
-            // （预览切页、重复点击），拿它当 from 会让新页被当成旧页，播缩小+模糊的反向动画。
+            // （预览切页、重复点击），拿它当 from 会让新页被当成旧页，播反向动画。
             val from = mainTabPosition.currentPage
             val generation = ++mainTabGeneration[0]
             mainTabAnimation[0]?.cancel()

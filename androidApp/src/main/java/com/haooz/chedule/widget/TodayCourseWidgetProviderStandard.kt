@@ -191,7 +191,9 @@ class TodayCourseWidgetProviderStandard : AppWidgetProvider() {
                 currentMinutes,
             )
         }
+        val study = pendingStudyText()
         val signature = buildString {
+            append(study).append('|')
             append(dark).append('|').append(paddingMode)
             append('|').append(WidgetWallpaperRender.signaturePart(WidgetWallpaperStore.KEY_SMALL))
             append('|').append(WidgetMonetColors.signature(monet))
@@ -254,7 +256,7 @@ class TodayCourseWidgetProviderStandard : AppWidgetProvider() {
             views.setTextViewText(R.id.widget_course_location, displayCourse.classroom)
 
             val remainingText = if (remainingCount > 0) AndroidWidgetStr.moreClassesN(remainingCount) else AndroidWidgetStr.noOtherClasses()
-            views.setTextViewText(R.id.widget_remaining_text, remainingText)
+            views.studyLink(context, study, R.id.widget_remaining_text, remainingText)
 
             for (i in dotIds.indices) {
                 if (i < dotCourses.size) {
@@ -270,7 +272,7 @@ class TodayCourseWidgetProviderStandard : AppWidgetProvider() {
         } else {
             views.setViewVisibility(R.id.widget_course_content, View.GONE)
             views.setViewVisibility(R.id.widget_empty, View.VISIBLE)
-            views.setTextViewText(R.id.widget_empty_text, emptyText)
+            views.studyLink(context, study, R.id.widget_empty_text, emptyText)
             for (dotId in dotIds) {
                 views.setViewVisibility(dotId, View.GONE)
             }

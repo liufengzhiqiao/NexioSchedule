@@ -88,6 +88,8 @@ import com.haooz.chedule.i18n.SchedStr
 import com.haooz.chedule.ui.activities.classschedule.AppMinuteClock
 import com.haooz.chedule.ui.activities.classschedule.LandRippleSpec
 import com.haooz.chedule.ui.activities.classschedule.LocalAppMinuteClock
+import com.haooz.chedule.ui.activities.campus.LocalStudySnapshot
+import com.haooz.chedule.data.campus.StudyDesk
 import com.haooz.chedule.ui.activities.classschedule.LocalLandRipple
 import com.haooz.chedule.ui.activities.classschedule.MainScheduleScreen
 import com.haooz.chedule.ui.activities.classschedule.SchedulePageChrome
@@ -1554,10 +1556,12 @@ internal fun CourseScheduleAppMainContent(
                                     delay(millisUntilNextMinute().milliseconds)
                                 }
                             }
+                            val studySnapshot = StudyDesk.snapshot.collectAsState()
                             val mainPagerPageContent: @Composable (Int) -> Unit = { page ->
                                 CompositionLocalProvider(
                                     LocalPageStartPadding provides pageStartModifier,
                                     LocalAppMinuteClock provides appMinuteClock,
+                                    LocalStudySnapshot provides studySnapshot,
                                 ) {
                                     // 只接今日和课程表的后代滚动；排班、侧栏其他页和弹层不参与。
                                     val pageModifier = if (!isShiftMode && page in 0..1 && page == selectedTab && !otherGlassActive) {
@@ -2077,12 +2081,12 @@ private fun PublishNativeTopBarButtons(
 
 /**
  * 平板主 tab 页面宿主：今日(0)/课程表(1) 常驻，其余页仅当前页或转场旧页时组合（不预加载）。
- * 顶栏在页面内，各槽自担缩放/模糊/alpha：旧页 1.0→SCALE_MIN + 模糊渐强 + 淡出，新页反之。
+ * 双页只做合成层缩放和淡入淡出，避免每帧为两张平板全屏画面生成模糊层。
  * 角色组合期定死（隐藏/稳态/旧页/新页），仅交叉两页挂 layer；进度只在 graphicsLayer 绘制期读。
  * 隐藏页跳过绘制、place 屏外，保留组合与测量但不吃点击。
  */
 @Composable
-private fun TabletMainTabPages(
+internal fun TabletMainTabPages(
     modifier: Modifier,
     currentPage: Int,
     fromPage: Int,
@@ -2125,12 +2129,6 @@ private fun TabletMainTabPages(
                                 }
                                 scaleX = s
                                 scaleY = s
-                                val blurDp = TabletTabTransitionSpec.MAX_BLUR_DP *
-                                        if (old) p else (1f - p)
-                                renderEffect = if (blurDp > 0.01f && isRenderEffectSupported()) {
-                                    val blurPx = blurDp.dp.toPx()
-                                    BlurEffect(null, blurPx, blurPx, TileMode.Clamp)
-                                } else null
                             } else Modifier
                         )
                         .drawWithContent {

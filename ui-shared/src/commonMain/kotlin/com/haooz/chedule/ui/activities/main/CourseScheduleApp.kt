@@ -962,6 +962,7 @@ fun CourseScheduleApp(
                     CampusPullLayer(campusPull, viewModel, scheduleFileController)
                     CampusAutoUpdateHost(viewModel, resumeCount)
                     CalDavAutoImportHost(viewModel, resumeCount)
+                    com.haooz.chedule.ui.activities.campus.StudyOverlay(viewModel)
                 }
             }
 

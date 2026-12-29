@@ -17,18 +17,22 @@ import com.haooz.chedule.data.platform.showToast
 import com.haooz.chedule.data.util.ignoreFailure
 import com.haooz.chedule.data.util.parseJsonArray
 import com.haooz.chedule.i18n.L
-import com.haooz.chedule.ui.utils.IosUiHost
 import kotlinx.cinterop.useContents
+import platform.CoreGraphics.CGRectMake
+import platform.Foundation.NSDate
 import platform.Foundation.NSError
 import platform.Foundation.NSTimer
 import platform.Foundation.NSHTTPCookie
 import platform.Foundation.NSURL
 import platform.Foundation.NSURLRequest
+import platform.Foundation.timeIntervalSince1970
+import platform.UIKit.UIApplication
 import platform.UIKit.UIDevice
 import platform.UIKit.UIEdgeInsetsMake
 import platform.UIKit.UIScrollViewContentInsetAdjustmentBehavior
 import platform.WebKit.WKNavigation
 import platform.WebKit.WKNavigationAction
+import platform.WebKit.WKNavigationActionPolicy
 import platform.WebKit.WKNavigationDelegateProtocol
 import platform.WebKit.WKUIDelegateProtocol
 import platform.WebKit.WKWindowFeatures
@@ -48,6 +52,9 @@ private const val TAG = "IosWebHost"
 
 /** scriptMessageHandler 注册名；[IOS_BRIDGE_JS] 里必须同名 */
 private const val HANDLER_NAME = "NexioEduBridge"
+
+/** 临时弹窗 WebView 超时回收（秒）：防止校方异步跳转失败后常驻内存 */
+private const val POPUP_TIMEOUT_SECONDS = 30.0
 
 /** 系统大版本号（"26.0" → "26"），UA 版本号取它。 */
 private fun iosMajorVersion(): String =
@@ -122,7 +129,9 @@ private val DESKTOP_VIEWPORT_JS = """
 fun rememberIosWebHost(config: WebHostConfig, events: WebHostEvents): WebHost {
     val currentConfig by rememberUpdatedState(config)
     val currentEvents by rememberUpdatedState(events)
-    val controller = remember { IosWebHostController() }
+    val importBridge = config.assetJsPath != null || config.netRecorderEnabled
+    val mode = if (importBridge) WebWindowMode.DEFAULT else config.windowMode
+    val controller = remember(importBridge) { IosWebHostController(importBridge = importBridge) }
 
     // 回调随重组刷新：WebView 的 delegate 是长生命周期对象，持旧闭包会写到过期 state 上
     controller.onTitle = { currentEvents.onTitle(it) }
@@ -135,29 +144,34 @@ fun rememberIosWebHost(config: WebHostConfig, events: WebHostEvents): WebHost {
         currentEvents.onSingleSelection(t, items, idx, onResult)
     }
 
-    LaunchedEffect(Unit) { controller.attach() }
+    LaunchedEffect(controller) { controller.attach() }
 
-    LaunchedEffect(currentConfig.isDesktopMode) {
+    // 窗口模式与入口地址需早于首轮 load，确保首跳即可按模式控制异步弹窗权限
+    LaunchedEffect(controller, mode, currentConfig.importUrl) {
+        controller.setWindowMode(mode, currentConfig.importUrl)
+    }
+
+    LaunchedEffect(controller, currentConfig.isDesktopMode) {
         controller.setDesktopMode(currentConfig.isDesktopMode)
     }
 
     // 需早于首轮 load：document-start 脚本只对之后的文档生效
-    LaunchedEffect(currentConfig.netRecorderEnabled) {
+    LaunchedEffect(controller, currentConfig.netRecorderEnabled) {
         controller.setNetRecorderEnabled(currentConfig.netRecorderEnabled)
     }
 
-    LaunchedEffect(currentConfig.importUrl) {
+    LaunchedEffect(controller, currentConfig.importUrl) {
         controller.load(currentConfig.importUrl)
     }
 
-    LaunchedEffect(currentConfig.contentTopPadding, currentConfig.contentBottomPadding) {
+    LaunchedEffect(controller, currentConfig.contentTopPadding, currentConfig.contentBottomPadding) {
         controller.setContentPaddings(
             topPoints = currentConfig.contentTopPadding.value.toDouble(),
             bottomPoints = currentConfig.contentBottomPadding.value.toDouble(),
         )
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(controller) {
         onDispose { controller.dispose() }
     }
 
@@ -192,10 +206,12 @@ fun rememberIosWebHost(config: WebHostConfig, events: WebHostEvents): WebHost {
 }
 
 /**
- * WKWebView 宿主本体。handler / navDelegate / timer 均由本对象强引用：addScriptMessageHandler 与
- * navigationDelegate 为 weak，不持有时回调不会到达。
+ * WKWebView 宿主本体。handler / navDelegate / uiDelegate / pendingPopups / timer 均由本对象强引用：
+ * addScriptMessageHandler 与 navigationDelegate / UIDelegate 为 weak，不持有时回调不会到达。
  */
-private class IosWebHostController {
+private class IosWebHostController(
+    private val importBridge: Boolean,
+) {
 
     var onTitle: (String) -> Unit = {}
     var onProgress: (Float) -> Unit = {}
@@ -211,17 +227,36 @@ private class IosWebHostController {
         onTaskCompleted = { onTaskCompleted() },
     )
 
-    private val handler = BridgeHandler { name, args -> handle(name, args) }
-    private val uiDelegate = SameWebViewUIDelegate { request ->
-        webView.loadRequest(request)
+    private var windowMode: WebWindowMode = WebWindowMode.DEFAULT
+    private var entryUrl: String? = null
+    private var bridgeHandlerRegistered = false
+    private var disposed = false
+    private val pendingPopups = mutableSetOf<PendingPopup>()
+
+    private val handler: BridgeHandler? = if (importBridge) {
+        BridgeHandler { name, args -> handle(name, args) }
+    } else {
+        null
     }
+    private val uiDelegate = SameWebViewUIDelegate(
+        onDirectOpen = { request ->
+            updateAsyncWindowOpen(request.URL?.absoluteString)
+            webView.loadRequest(request)
+        },
+        onCreatePopup = { configuration -> createTransientPopup(configuration) },
+        onExternalUrl = { url -> openExternalUrl(url) },
+    )
     private val navDelegate = NavDelegate(
-        onFinish = { title ->
+        onMainFrameStart = { url -> updateAsyncWindowOpen(url) },
+        onFinish = { url, title ->
+            // CAS 经多次 302 跳转返回门户时，以实际落地页再核对一次异步弹窗权限（同 Android onPageFinished）
+            updateAsyncWindowOpen(url)
             NexioLog.d(TAG, "didFinish: $title")
             title?.takeIf { it.isNotBlank() }?.let(onTitle)
             onProgress(1f)
         },
         onFail = { error -> NexioLog.w(TAG, "加载失败: $error") },
+        onExternalUrl = { url -> openExternalUrl(url) },
     )
 
     private var timer: NSTimer? = null
@@ -232,14 +267,18 @@ private class IosWebHostController {
     private var userAgentApplied = false
 
     val webView: WKWebView = WKWebView(
-        frame = platform.CoreGraphics.CGRectMake(0.0, 0.0, 0.0, 0.0),
+        frame = CGRectMake(0.0, 0.0, 0.0, 0.0),
         configuration = WKWebViewConfiguration().apply {
+            preferences.javaScriptCanOpenWindowsAutomatically = false
             userContentController = WKUserContentController().apply {
-                addScriptMessageHandler(handler, HANDLER_NAME)
-                // 桥与 Promise 基础设施都走 document-start：脚本可能在页面早期就调用，
-                // 只靠 didFinish 注入会漏（Android 侧同理，见 WebCompatDelegate）。
-                addUserScript(userScript(IOS_BRIDGE_JS))
-                addUserScript(userScript(JS_PROMISE_BRIDGE))
+                if (importBridge && handler != null) {
+                    addScriptMessageHandler(handler, HANDLER_NAME)
+                    bridgeHandlerRegistered = true
+                    // 桥与 Promise 基础设施都走 document-start：脚本可能在页面早期就调用，
+                    // 只靠 didFinish 注入会漏（Android 侧同理，见 WebCompatDelegate）。
+                    addUserScript(userScript(IOS_BRIDGE_JS))
+                    addUserScript(userScript(JS_PROMISE_BRIDGE))
+                }
             }
         },
     ).apply {
@@ -268,14 +307,23 @@ private class IosWebHostController {
     }
 
     /**
-     * 把「系统安全区 + 页面让位」写进滚动 inset，使网页铺满、内容避让。
-     * 顶部取 webView 自身 `safeAreaInsets.top`（含状态栏+导航栏）；被 Compose 清零时退回 window 值，轮询跟随旋转/分屏。
+     * 把「系统安全区重叠部分 + 页面让位」写进滚动 inset，使全屏网页避让安全区，
+     * 同时避免已处于 safeDrawing 内的局部 WebView（如 CampusPortalSignIn）重复叠加留白。
      */
     private fun applySafeAreaInsets() {
-        val window = webView.window ?: IosUiHost.keyWindow() ?: return
+        val window = webView.window ?: return
+        val boundsHeight = webView.bounds.useContents { size.height }
+        if (boundsHeight <= 1.0) return
+        val rectInWindow = webView.convertRect(webView.bounds, toView = window)
+        val minY = rectInWindow.useContents { origin.y }
+        val maxY = rectInWindow.useContents { origin.y + size.height }
+        val windowSafeTop = window.safeAreaInsets.useContents { top }
+        val windowSafeBottom = window.safeAreaInsets.useContents { bottom }
+        val windowHeight = window.bounds.useContents { size.height }
         val ownTop = webView.safeAreaInsets.useContents { top }
-        val safeTop = if (ownTop > 1.0) ownTop else window.safeAreaInsets.useContents { top }
-        val safeBottom = window.safeAreaInsets.useContents { bottom }
+        val topOverlap = (windowSafeTop - minY).coerceAtLeast(0.0)
+        val safeTop = if (ownTop > 1.0) maxOf(ownTop, topOverlap) else topOverlap
+        val safeBottom = (maxY - (windowHeight - windowSafeBottom)).coerceAtLeast(0.0)
         val top = safeTop + topPadding
         val bottom = safeBottom + bottomBarPadding
         if (kotlin.math.abs(top - appliedTopInset) < 0.5 &&
@@ -293,6 +341,21 @@ private class IosWebHostController {
 
     fun attach() {
         startPolling()
+    }
+
+    fun setWindowMode(mode: WebWindowMode, importUrl: String?) {
+        windowMode = mode
+        entryUrl = importUrl
+        updateAsyncWindowOpen(webView.URL?.absoluteString)
+    }
+
+    /**
+     * 按当前窗口模式与 URL 实时切换 `javaScriptCanOpenWindowsAutomatically`：
+     * 仅允许在目标校方门户或受信任页面内执行无手势异步 `window.open()`，跨出范围立即关闭。
+     */
+    private fun updateAsyncWindowOpen(url: String?) {
+        val allowed = windowMode.allowsAsyncOpen(url, entryUrl)
+        webView.configuration.preferences.javaScriptCanOpenWindowsAutomatically = allowed
     }
 
     fun setDesktopMode(enabled: Boolean) {
@@ -314,22 +377,31 @@ private class IosWebHostController {
         installScripts(desktopMode)
     }
 
-    /** 全量重装 document-start 脚本；顺序固定：桥 → Promise → 视口 → 网络记录器。 */
+    /** 全量重装 document-start 脚本；仅导入模式注入桥与网络记录器，登录页不暴露 AndroidBridge。 */
     private fun installScripts(desktop: Boolean) {
         webView.configuration.userContentController.removeAllUserScripts()
         webView.configuration.userContentController.apply {
-            addUserScript(userScript(IOS_BRIDGE_JS))
-            addUserScript(userScript(JS_PROMISE_BRIDGE))
+            if (importBridge) {
+                addUserScript(userScript(IOS_BRIDGE_JS))
+                addUserScript(userScript(JS_PROMISE_BRIDGE))
+            }
             if (desktop) addUserScript(userScript(DESKTOP_VIEWPORT_JS))
             // 记录器要盖住子 frame：不少教务系统把课表塞在 iframe 里
-            if (netRecorderEnabled) addUserScript(userScript(EDU_NET_RECORDER_JS, allFrames = true))
+            if (importBridge && netRecorderEnabled) {
+                addUserScript(userScript(EDU_NET_RECORDER_JS, allFrames = true))
+            }
         }
     }
 
     fun load(url: String?) {
         if (url.isNullOrBlank() || url == "about:blank") return
-        val full = if (url.startsWith("http")) url else "https://$url"
+        val full = if (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)) {
+            url
+        } else {
+            "https://$url"
+        }
         val nsUrl = NSURL.URLWithString(full) ?: return
+        updateAsyncWindowOpen(full)
         NexioLog.d(TAG, "load: $full")
         webView.loadRequest(NSURLRequest.requestWithURL(nsUrl))
     }
@@ -351,37 +423,143 @@ private class IosWebHostController {
     }
 
     /**
-     * 执行 JS 并回传结果（AI 教务导入读页面/打接口）。WKWebView completion 回主线程，结果可能是 NSString/NSNumber/NSArray，
-     * 统一 `toString()`：正常取脚本 `return` 的字符串，对象也能看到内容而非静默 null。
+     * 按目标 URL 匹配有效 Cookie（过滤过期、按域名/路径前缀/Secure 过滤，并按路径与域名特异度去重），
+     * 避免门户或过期同名 Cookie 污染教务会话。
      */
     fun currentCookies(url: String?, onResult: (String?) -> Unit) {
         val targetUrl = url?.takeIf { it.isNotBlank() } ?: webView.URL?.absoluteString
-        val targetHost = targetUrl?.let { NSURL.URLWithString(it)?.host }?.lowercase()
+        val parsedUrl = targetUrl?.let { NSURL.URLWithString(it) }
+        val targetHost = parsedUrl?.host?.lowercase()
+        if (targetUrl.isNullOrBlank() || parsedUrl == null || targetHost.isNullOrBlank()) {
+            dispatch_async(dispatch_get_main_queue()) { onResult(null) }
+            return
+        }
+        val isHttps = parsedUrl.scheme?.lowercase() == "https"
+        val targetPath = extractUrlPath(targetUrl)
+        val nowSeconds = NSDate().timeIntervalSince1970
         WKWebsiteDataStore.defaultDataStore().httpCookieStore.getAllCookies { cookies ->
-            val matched = cookies.orEmpty().filterIsInstance<NSHTTPCookie>().filter { cookie ->
-                val domain = cookie.domain.orEmpty().removePrefix(".").lowercase()
-                targetHost.isNullOrBlank() || targetHost == domain || targetHost.endsWith("." + domain)
-            }
+            val matched = cookies.orEmpty()
+                .filterIsInstance<NSHTTPCookie>()
+                .filter { cookie ->
+                    val name = cookie.name.orEmpty()
+                    if (name.isBlank()) return@filter false
+                    if (cookie.isSecure() && !isHttps) return@filter false
+                    val expiresAt = cookie.expiresDate?.timeIntervalSince1970
+                    if (expiresAt != null && expiresAt <= nowSeconds) return@filter false
+                    if (!cookieDomainMatches(cookie.domain.orEmpty(), targetHost)) return@filter false
+                    cookiePathMatches(cookie.path.orEmpty(), targetPath)
+                }
+                .sortedWith(
+                    compareByDescending<NSHTTPCookie> { cookie ->
+                        cookie.path.orEmpty().ifEmpty { "/" }.length
+                    }.thenByDescending { cookie ->
+                        cookie.domain.orEmpty().removePrefix(".").length
+                    }.thenByDescending { cookie ->
+                        if (cookie.domain.orEmpty().startsWith(".")) 0 else 1
+                    },
+                )
+                .distinctBy { it.name.orEmpty() }
             val header = matched.joinToString("; ") { "${it.name.orEmpty()}=${it.value.orEmpty()}" }
             val result = header.takeIf { it.isNotBlank() }
             dispatch_async(dispatch_get_main_queue()) { onResult(result) }
         }
     }
 
+    /**
+     * 执行 JS 并回传结果（AI 教务导入读页面/打接口）。WKWebView completion 回主线程，结果可能是 NSString/NSNumber/NSArray，
+     * 统一 `toString()`：正常取脚本 `return` 的字符串，对象也能看到内容而非静默 null。
+     */
     fun evalWithResult(js: String, onResult: (String?) -> Unit) {
         webView.evaluateJavaScript(js) { result: Any?, _: NSError? ->
             onResult(result?.toString())
         }
     }
 
+    /**
+     * 为异步 `window.open()`（初始 URL 为空或 about:blank）创建临时 WKWebView，
+     * 截获首个 http/https 目标并在主 WebView 加载，随后销毁临时实例（对齐 Android onCreateWindow 路由）。
+     */
+    private fun createTransientPopup(configuration: WKWebViewConfiguration): WKWebView? {
+        if (disposed) return null
+        val popup = WKWebView(
+            frame = CGRectMake(-10000.0, -10000.0, 1.0, 1.0),
+            configuration = configuration,
+        ).apply {
+            customUserAgent = webView.customUserAgent
+            alpha = 0.01
+            userInteractionEnabled = false
+        }
+        var holder: PendingPopup? = null
+        var routed = false
+        fun release() {
+            val current = holder ?: return
+            holder = null
+            pendingPopups.remove(current)
+            current.dispose()
+        }
+        val delegate = PopupDelegate(
+            onRoute = { request ->
+                if (!routed && !disposed) {
+                    routed = true
+                    dispatch_async(dispatch_get_main_queue()) {
+                        if (!disposed) {
+                            updateAsyncWindowOpen(request.URL?.absoluteString)
+                            webView.loadRequest(request)
+                        }
+                        release()
+                    }
+                }
+            },
+            onExternalUrl = { url ->
+                if (!routed && !disposed) {
+                    routed = true
+                    dispatch_async(dispatch_get_main_queue()) {
+                        if (!disposed) openExternalUrl(url)
+                        release()
+                    }
+                }
+            },
+            onClose = {
+                dispatch_async(dispatch_get_main_queue()) { release() }
+            },
+        )
+        popup.navigationDelegate = delegate
+        popup.UIDelegate = delegate
+        // 挂到视图树（屏外 1×1、不拦触摸）：保证弹窗内异步 location 赋值或 document.write 表单提交能正常触发
+        webView.addSubview(popup)
+        val timeoutTimer = NSTimer.scheduledTimerWithTimeInterval(POPUP_TIMEOUT_SECONDS, repeats = false) {
+            release()
+        }
+        val entry = PendingPopup(popup = popup, delegate = delegate, timeoutTimer = timeoutTimer)
+        holder = entry
+        pendingPopups.add(entry)
+        return popup
+    }
+
+    private fun openExternalUrl(url: NSURL) {
+        ignoreFailure {
+            UIApplication.sharedApplication.openURL(
+                url,
+                options = emptyMap<Any?, Any>(),
+                completionHandler = null,
+            )
+        }
+    }
+
     fun dispose() {
+        disposed = true
         timer?.invalidate()
         timer = null
+        pendingPopups.toList().forEach { it.dispose() }
+        pendingPopups.clear()
         webView.stopLoading()
         webView.navigationDelegate = null
         webView.UIDelegate = null
-        webView.configuration.userContentController
-            .removeScriptMessageHandlerForName(HANDLER_NAME)
+        if (bridgeHandlerRegistered) {
+            bridgeHandlerRegistered = false
+            webView.configuration.userContentController
+                .removeScriptMessageHandlerForName(HANDLER_NAME)
+        }
     }
 
     // ── 进度 / 标题轮询 ─────────────────────────────────────────────
@@ -542,9 +720,63 @@ private class BridgeHandler(
     }
 }
 
-/** target="_blank" / window.open：不新建 WKWebView，直接把请求交给当前页面加载。 */
+private fun isWebInternalScheme(scheme: String): Boolean =
+    scheme == "http" || scheme == "https" || scheme == "about" ||
+        scheme == "data" || scheme == "blob" || scheme == "javascript"
+
+/** 从原始 URL 提取保留尾部斜杠的路径（`NSURL.path` 会剥离尾斜杠，导致 `/jwglxt/` 匹配失真）。 */
+private fun extractUrlPath(rawUrl: String): String {
+    val withoutQuery = rawUrl.substringBefore('#').substringBefore('?')
+    val afterScheme = if (withoutQuery.contains("://")) {
+        withoutQuery.substringAfter("://")
+    } else {
+        withoutQuery
+    }
+    val pathStart = afterScheme.indexOf('/')
+    return if (pathStart < 0) "/" else afterScheme.substring(pathStart).ifEmpty { "/" }
+}
+
+/** RFC 6265 / NSHTTPCookie 域名匹配：前导点为域 Cookie（匹配自身及子域），无前导点为严格主机 Cookie。 */
+private fun cookieDomainMatches(cookieDomain: String, targetHost: String): Boolean {
+    val raw = cookieDomain.lowercase()
+    if (raw.isEmpty()) return false
+    return if (raw.startsWith(".")) {
+        val clean = raw.removePrefix(".")
+        clean.isNotEmpty() && (targetHost == clean || targetHost.endsWith(".$clean"))
+    } else {
+        targetHost == raw
+    }
+}
+
+/** RFC 6265 路径前缀匹配：避免 `/jwglxt` 误匹配 `/jwglxt2`。 */
+private fun cookiePathMatches(cookiePath: String, requestPath: String): Boolean {
+    val cPath = cookiePath.ifEmpty { "/" }
+    val rPath = requestPath.ifEmpty { "/" }
+    if (rPath == cPath) return true
+    if (!rPath.startsWith(cPath)) return false
+    return cPath.endsWith('/') || rPath[cPath.length] == '/'
+}
+
+/** 强引用持有临时弹窗 WebView 及其 delegate / 超时定时器，路由完成或宿主销毁时统一释放。 */
+private class PendingPopup(
+    val popup: WKWebView,
+    @Suppress("unused") val delegate: PopupDelegate,
+    val timeoutTimer: NSTimer,
+) {
+    fun dispose() {
+        timeoutTimer.invalidate()
+        popup.stopLoading()
+        popup.navigationDelegate = null
+        popup.UIDelegate = null
+        popup.removeFromSuperview()
+    }
+}
+
+/** target="_blank" / window.open：直连 http(s) 直接给主 WebView，异步空窗走临时弹窗路由。 */
 private class SameWebViewUIDelegate(
-    private val onOpen: (NSURLRequest) -> Unit,
+    private val onDirectOpen: (NSURLRequest) -> Unit,
+    private val onCreatePopup: (WKWebViewConfiguration) -> WKWebView?,
+    private val onExternalUrl: (NSURL) -> Unit,
 ) : NSObject(), WKUIDelegateProtocol {
 
     override fun webView(
@@ -553,25 +785,111 @@ private class SameWebViewUIDelegate(
         forNavigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures,
     ): WKWebView? {
-        if (forNavigationAction.targetFrame == null && forNavigationAction.request.URL != null) {
-            onOpen(forNavigationAction.request)
+        if (forNavigationAction.targetFrame?.isMainFrame() == true) return null
+        val request = forNavigationAction.request
+        val url = request.URL
+        val scheme = url?.scheme?.lowercase()
+        if (scheme == "http" || scheme == "https") {
+            onDirectOpen(request)
+            return null
+        }
+        if (url == null || scheme.isNullOrEmpty() || scheme == "about") {
+            return onCreatePopup(createWebViewWithConfiguration)
+        }
+        if (!isWebInternalScheme(scheme) && scheme != "file") {
+            onExternalUrl(url)
         }
         return null
     }
 }
 
+/** 临时弹窗 WebView 代理：截获首个 http/https 跳转交给主 WebView，或转发自定义 scheme，随后回收。 */
+private class PopupDelegate(
+    private val onRoute: (NSURLRequest) -> Unit,
+    private val onExternalUrl: (NSURL) -> Unit,
+    private val onClose: () -> Unit,
+) : NSObject(), WKNavigationDelegateProtocol, WKUIDelegateProtocol {
+
+    override fun webView(
+        webView: WKWebView,
+        decidePolicyForNavigationAction: WKNavigationAction,
+        decisionHandler: (WKNavigationActionPolicy) -> Unit,
+    ) {
+        val request = decidePolicyForNavigationAction.request
+        val url = request.URL
+        val scheme = url?.scheme?.lowercase()
+        if (url == null || scheme.isNullOrEmpty() || scheme == "about" ||
+            scheme == "data" || scheme == "blob" || scheme == "javascript"
+        ) {
+            decisionHandler(WKNavigationActionPolicy.WKNavigationActionPolicyAllow)
+            return
+        }
+        if (scheme == "http" || scheme == "https") {
+            if (decidePolicyForNavigationAction.targetFrame?.isMainFrame() == false) {
+                decisionHandler(WKNavigationActionPolicy.WKNavigationActionPolicyAllow)
+                return
+            }
+            decisionHandler(WKNavigationActionPolicy.WKNavigationActionPolicyCancel)
+            onRoute(request)
+            return
+        }
+        decisionHandler(WKNavigationActionPolicy.WKNavigationActionPolicyCancel)
+        if (scheme != "file") {
+            onExternalUrl(url)
+        } else {
+            onClose()
+        }
+    }
+
+    override fun webView(
+        webView: WKWebView,
+        didFailProvisionalNavigation: WKNavigation?,
+        withError: NSError,
+    ) {
+        onClose()
+    }
+
+    override fun webViewDidClose(webView: WKWebView) {
+        onClose()
+    }
+}
+
 /**
- * 载入完成时刷标题并把进度顶到 1。仅保留一个 `webView(_:didXxx:)`：didFinishNavigation 与
- * didStartProvisionalNavigation 的 Kotlin 签名相同（`(WKWebView, WKNavigation?)`），同时定义报 "Conflicting overloads"
- * （本仓库 Kotlin 版本无 `@ObjCSignatureOverride`）；加载中进度由 `estimatedProgress` 轮询提供。
+ * 主 WebView 导航代理：
+ * - `decidePolicyForNavigationAction`：拦截自定义 scheme（wxwork:// 等）并在主框架起跳前更新异步弹窗权限；
+ * - `didFinishNavigation`：落地页复核异步弹窗权限、刷新标题与进度。
+ * 仅保留一个 `webView(_:didXxx:)`：didFinishNavigation 与 didStartProvisionalNavigation 的 Kotlin 签名相同
+ * （`(WKWebView, WKNavigation?)`），同时定义报 "Conflicting overloads"（本仓库 Kotlin 版本无 `@ObjCSignatureOverride`）。
  */
 private class NavDelegate(
-    private val onFinish: (String?) -> Unit,
+    private val onMainFrameStart: (String?) -> Unit,
+    private val onFinish: (String?, String?) -> Unit,
     private val onFail: (String) -> Unit,
+    private val onExternalUrl: (NSURL) -> Unit,
 ) : NSObject(), WKNavigationDelegateProtocol {
 
+    override fun webView(
+        webView: WKWebView,
+        decidePolicyForNavigationAction: WKNavigationAction,
+        decisionHandler: (WKNavigationActionPolicy) -> Unit,
+    ) {
+        val url = decidePolicyForNavigationAction.request.URL
+        val scheme = url?.scheme?.lowercase()
+        if (url != null && !scheme.isNullOrEmpty() && !isWebInternalScheme(scheme)) {
+            if (scheme != "file") {
+                onExternalUrl(url)
+            }
+            decisionHandler(WKNavigationActionPolicy.WKNavigationActionPolicyCancel)
+            return
+        }
+        if (decidePolicyForNavigationAction.targetFrame?.isMainFrame() == true) {
+            onMainFrameStart(url?.absoluteString)
+        }
+        decisionHandler(WKNavigationActionPolicy.WKNavigationActionPolicyAllow)
+    }
+
     override fun webView(webView: WKWebView, didFinishNavigation: WKNavigation?) {
-        onFinish(webView.title)
+        onFinish(webView.URL?.absoluteString, webView.title)
     }
 
     // 只留 provisional 失败回调：它与 didFailNavigation 签名相同，同时定义报 Conflicting overloads（同 IosWakeUpImport）。
