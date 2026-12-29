@@ -34,14 +34,13 @@ on:
           - Release
           - Debug
       runner:
-        description: 'GitHub macOS runner（macos-26 为 Apple Silicon，高峰期可能排队；macos-26-intel 队列更宽裕）'
+        description: 'GitHub macOS Apple Silicon (arm64) runner（Kotlin 2.5 仅支持 macOS arm64 宿主；xcode-27 / macos-26 均可，任一排队拥堵时可切换另一个）'
         required: true
-        default: 'macos-26-intel'
+        default: 'xcode-27'
         type: choice
         options:
-          - macos-26-intel
-          - macos-26
           - xcode-27
+          - macos-26
 
 concurrency:
   group: ios-ipa-${{ github.ref }}-${{ inputs.configuration || 'Release' }}
@@ -53,7 +52,7 @@ permissions:
 jobs:
   build-ipa:
     name: Build Unsigned iOS IPA (${{ inputs.configuration || 'Release' }})
-    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
+    runs-on: ${{ inputs.runner || 'xcode-27' }}
     timeout-minutes: 60
 
     steps:
