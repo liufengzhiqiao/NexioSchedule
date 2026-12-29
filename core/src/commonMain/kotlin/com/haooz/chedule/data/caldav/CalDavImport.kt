@@ -41,8 +41,8 @@ fun mapOccurrencesToCourses(
     val startSectionByMinute = HashMap<Int, Int>()
     val endSectionByMinute = HashMap<Int, Int>()
     for ((section, range) in sections) {
-        startSectionByMinute.putIfAbsent(range.first, section)
-        endSectionByMinute.putIfAbsent(range.second, section)
+        if (range.first !in startSectionByMinute) startSectionByMinute[range.first] = section
+        if (range.second !in endSectionByMinute) endSectionByMinute[range.second] = section
     }
 
     val groups = LinkedHashMap<GroupKey, WeekBucket>()
