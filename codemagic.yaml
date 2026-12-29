@@ -16,6 +16,7 @@ workflows:
 
     cache:
       cache_paths:
+        - $HOME/jdk25
         - $HOME/.gradle/caches
         - $HOME/.gradle/wrapper
         - $HOME/.cargo/registry
@@ -129,9 +130,24 @@ workflows:
           #!/usr/bin/env bash
           set -euo pipefail
 
-          JDK_HOME=$(/usr/libexec/java_home -v 25 2>/dev/null || true)
-          if [ -z "$JDK_HOME" ] || [ ! -x "$JDK_HOME/bin/java" ]; then
-            echo "系统未预装 JDK 25，正在从 Adoptium 下载 Temurin 25 (macOS aarch64)..."
+          is_jdk25() {
+            local dir="$1"
+            [ -x "$dir/bin/java" ] && [ -x "$dir/bin/javac" ] || return 1
+            local ver_out
+            ver_out=$("$dir/bin/java" -version 2>&1 || true)
+            printf '%s\n' "$ver_out" | grep -Eq 'version "25(\.|")'
+          }
+
+          JDK25_HOME=""
+          for candidate in /Library/Java/JavaVirtualMachines/*/Contents/Home "$HOME"/jdk25/*/Contents/Home "$HOME"/jdk25/Contents/Home; do
+            if [ -d "$candidate" ] && is_jdk25 "$candidate"; then
+              JDK25_HOME="$candidate"
+              break
+            fi
+          done
+
+          if [ -z "$JDK25_HOME" ]; then
+            echo "未找到精确版本 JDK 25，正在从 Adoptium 下载 Temurin 25 (macOS aarch64)..."
             rm -rf "$HOME/jdk25"
             mkdir -p "$HOME/jdk25"
             curl -fsSL \
@@ -139,29 +155,36 @@ workflows:
               -o /tmp/temurin25.tar.gz
             tar -xzf /tmp/temurin25.tar.gz -C "$HOME/jdk25"
             rm -f /tmp/temurin25.tar.gz
-            JDK_HOME=$(find "$HOME/jdk25" -maxdepth 3 -type d -name Home | head -1)
+            JDK25_HOME=$(find "$HOME/jdk25" -maxdepth 3 -type d -name Home | head -1)
           fi
 
-          if [ -z "$JDK_HOME" ] || [ ! -x "$JDK_HOME/bin/java" ]; then
-            echo "ERROR: JDK 25 安装或定位失败。" >&2
+          if [ -z "$JDK25_HOME" ] || ! is_jdk25 "$JDK25_HOME"; then
+            echo "ERROR: 精确版本 JDK 25 安装或校验失败（JDK25_HOME='${JDK25_HOME:-}'）。" >&2
             exit 1
           fi
 
-          export JAVA_HOME="$JDK_HOME"
-          export PATH="$JAVA_HOME/bin:$PATH"
-          echo "JAVA_HOME=$JAVA_HOME" >> "$CM_ENV"
-          echo "PATH=$JAVA_HOME/bin:$PATH" >> "$CM_ENV"
-          java -version
+          export JAVA_HOME="$JDK25_HOME"
+          export PATH="$JDK25_HOME/bin:$PATH"
+          echo "JAVA_HOME=$JDK25_HOME" >> "$CM_ENV"
+          echo "PATH=$JDK25_HOME/bin:$PATH" >> "$CM_ENV"
+          "$JDK25_HOME/bin/java" -version
 
           mkdir -p "$HOME/.gradle"
-          {
-            echo "softglass.wasm=false"
-            echo "nexioui.wasm=false"
-            echo "org.gradle.configuration-cache=false"
-            echo "kotlin.native.ignoreDisabledTargets=true"
-          } >> "$HOME/.gradle/gradle.properties"
-          echo "Configured $HOME/.gradle/gradle.properties:"
-          cat "$HOME/.gradle/gradle.properties"
+          PROPS="$HOME/.gradle/gradle.properties"
+          touch "$PROPS"
+          grep -vE '^(org\.gradle\.java\.home|org\.gradle\.java\.installations\.paths|org\.gradle\.java\.installations\.auto-download|org\.gradle\.configuration-cache|softglass\.wasm|nexioui\.wasm|kotlin\.native\.ignoreDisabledTargets)=' "$PROPS" > "$PROPS.tmp" || true
+          mv "$PROPS.tmp" "$PROPS"
+          cat >> "$PROPS" <<EOF
+          org.gradle.java.home=$JDK25_HOME
+          org.gradle.java.installations.paths=$JDK25_HOME
+          org.gradle.java.installations.auto-download=false
+          org.gradle.configuration-cache=false
+          softglass.wasm=false
+          nexioui.wasm=false
+          kotlin.native.ignoreDisabledTargets=true
+          EOF
+          echo "Configured $PROPS:"
+          cat "$PROPS"
 
       - name: Install Rust (aarch64-apple-ios) & pre-build libnexio_native.a
         script: |
